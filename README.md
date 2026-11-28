@@ -80,6 +80,11 @@ and in `uvm2-sdk/monitor/`.
   float result can differ from the console's in its last bits. Nothing may
   depend on bit-exact float results across targets.
 
+## Fitting a game under an overlay
+
+The calibration screen's STAGE W / H / X / Y, and how to give a game a reference figure taken
+from its own frames: [docs/calibration.md](docs/calibration.md).
+
 ## Checking it
 
 ```sh

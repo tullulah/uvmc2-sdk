@@ -3,6 +3,29 @@
 Releases are the repository's tags (`vX.Y.Z`); Vectrex Studio's IDE installs them by tag. Each
 entry says what changes for a game built with that version.
 
+## v1.4.19 — the stage fitted under an overlay, the PiTrex, and the Universal Vectrex Package
+
+* New: STAGE W / H / X / Y on the calibration screen, for fitting the picture under an overlay:
+  width and height in per mille, an offset in device units, applied to everything the game
+  draws after the rotation and the fit to the tube, and saved in the game's `.CFG`
+  (`stage1_w` .. `stage4_y`). Every game with the OPTIONS screen has it
+  (`UVM2_SETTING_OPTIONS` implies `UVM2_SETTING_STAGE`). Four slots for a game with one overlay
+  per screen (`uvm2_stage_slot`). A game can register a reference figure taken from its own
+  frames, drawn while a STAGE field is selected (`uvm2_config_stage_ref`, made by
+  `uvm2-sdk/tools/stage_ref.py`). See `docs/calibration.md`.
+* New: the debug cartridge's BIOS API version 12 (`stage_slot`, `config_stage_ref`). Under an
+  older BIOS the stage's rows start at 1:1 and the calls do nothing.
+* New: the SDK on a PiTrex, Raspberry Pi Zero 2 W and the first Pi Zero (`make pitrex`,
+  `make pitrex PITREX_BOARD=zero1`, `pitrex/pitrex.mk`): the same game sources, drawn by the
+  same command list.
+* New: the Universal Vectrex Package (`tools/uvp.py`, `make uvp`): one file per game with the
+  UVMC2's `.um2` and both PiTrex images, installed by the board itself (`uvm2_uvp.c`, the same
+  installer on every board). A reinstall leaves the card's romsets alone.
+* Fixed: the PiTrex card driver ends its multi-block transfers (CMD12): installing ran at
+  16 KB/s.
+* Changed: the card-wide search accepts folders written with a trailing `/`, and the top as
+  `""`.
+
 ## v1.4.18 — USB headphones take the sound by themselves, and 8 KB back
 
 * Changed: no more SOUND USB. USB headphones plugged into the cartridge's USB-C take the
