@@ -65,6 +65,13 @@ struct saved { uint32_t sig; struct uvm2_config c; uint32_t sum; };
  *
  * The `bit` field is 0 for the console's and the setting's bit for the game's. */
 #define FIELD(n, b) { #n, (uint16_t)((unsigned char *)&((struct uvm2_config *)0)->n - (unsigned char *)0), (b) }
+/* A field whose name in the file is not its C name: the stage's rows are an array. */
+#define FIELD_AS(name, m, b) { name, (uint16_t)((unsigned char *)&((struct uvm2_config *)0)->m - (unsigned char *)0), (b) }
+#define STAGE_ROW(k) \
+    FIELD_AS("stage" #k "_w", stage[k - 1][0], UVM2_SETTING_STAGE), \
+    FIELD_AS("stage" #k "_h", stage[k - 1][1], UVM2_SETTING_STAGE), \
+    FIELD_AS("stage" #k "_x", stage[k - 1][2], UVM2_SETTING_STAGE), \
+    FIELD_AS("stage" #k "_y", stage[k - 1][3], UVM2_SETTING_STAGE)
 static const struct { const char *n; uint16_t off; unsigned bit; } FIELDS[] = {
     FIELD(scale, 0), FIELD(t1_tail_q8, 0), FIELD(zero, 0), FIELD(bright, 0),
     FIELD(hold_y_min, 0), FIELD(hold_y_max, 0),
@@ -77,6 +84,7 @@ static const struct { const char *n; uint16_t off; unsigned bit; } FIELDS[] = {
     FIELD(buttons, UVM2_SETTING_BUTTONS),
     FIELD(turn, UVM2_SETTING_TURN),
     FIELD(usb_volume, 0),
+    STAGE_ROW(1), STAGE_ROW(2), STAGE_ROW(3), STAGE_ROW(4),
 };
 /* THE REFRESH STARTS AT THE GAME'S OWN, UVM2_HZ: 50 for most, but an arcade machine can have
  * its own (Armor Attack runs at 38 Hz, and at 50 it played 32% fast). 0 there means "flat
@@ -222,6 +230,10 @@ unsigned uvm2_config_game_settings(void) { return s_game_settings; }
 
 static const char *s_game_title;
 void uvm2_config_title(const char *title) { s_game_title = title; }
+
+static const int16_t *s_stage_ref;
+void uvm2_config_stage_ref(const int16_t *ref) { s_stage_ref = ref; }
+const int16_t *uvm2_config_stage_ref_get(void) { return s_stage_ref; }
 const char *uvm2_config_title_get(void)
 {
     /* Without a title, the config name: ".conf/ALPHAONE.CFG" -> "ALPHAONE". */
@@ -240,7 +252,7 @@ void uvm2_config_game(const char *name, unsigned settings)
     /* The OPTIONS screen is made of these three; declaring it declares them. */
     if (settings & UVM2_SETTING_OPTIONS)
         settings |= UVM2_SETTING_MENU | UVM2_SETTING_HZ | UVM2_SETTING_BRIGHT
-                  | UVM2_SETTING_BUTTONS;
+                  | UVM2_SETTING_BUTTONS | UVM2_SETTING_STAGE;
     s_game_settings = settings;
     if (!name || !*name) { s_game_path[0] = 0; return; }
     while (*d) s_game_path[p++] = *d++;
@@ -294,6 +306,8 @@ UVM2_COLD void uvm2_config_current(struct uvm2_config *c)
     c->buttons    = uvm2_setting_buttons;
     c->turn       = uvm2_setting_turn;
     c->usb_volume = uvm2_setting_usb_volume >= 0 ? uvm2_setting_usb_volume + 1 : 0;
+    for (int k = 0; k < UVM2_STAGE_SLOTS; k++)
+        for (int i = 0; i < 4; i++) c->stage[k][i] = uvm2_stage[k][i];
 }
 
 UVM2_COLD void uvm2_config_apply(const struct uvm2_config *c)
@@ -333,6 +347,17 @@ UVM2_COLD void uvm2_config_apply(const struct uvm2_config *c)
     if (c->buttons) uvm2_buttons_set(c->buttons);
     uvm2_setting_turn = c->turn ? 1 : 0;
     uvm2_setting_usb_volume = c->usb_volume > 0 && c->usb_volume <= 17 ? c->usb_volume - 1 : -1;
+    /* THE STAGE, row by row. A width or height out of range is "an old file" (0) or a struct
+     * from a game built before the field existed: that axis goes back to 1:1. The offsets CAN
+     * be zero, and one out of range is dropped the same way. */
+    for (int k = 0; k < UVM2_STAGE_SLOTS; k++) {
+        const int32_t *r = c->stage[k];
+        uvm2_stage[k][0] = r[0] >= UVM2_STAGE_MIN && r[0] <= UVM2_STAGE_MAX ? r[0] : UVM2_STAGE_UNIT;
+        uvm2_stage[k][1] = r[1] >= UVM2_STAGE_MIN && r[1] <= UVM2_STAGE_MAX ? r[1] : UVM2_STAGE_UNIT;
+        uvm2_stage[k][2] = r[2] >= -UVM2_STAGE_OFF_MAX && r[2] <= UVM2_STAGE_OFF_MAX ? r[2] : 0;
+        uvm2_stage[k][3] = r[3] >= -UVM2_STAGE_OFF_MAX && r[3] <= UVM2_STAGE_OFF_MAX ? r[3] : 0;
+    }
+    uvm2_stage_refresh();
 }
 
 /* ── THE TEXT FILE ON THE SD ────────────────────────────────────────────────────────
@@ -507,11 +532,21 @@ void uvm2_config_allow_create(int enable) { s_allow_create = enable != 0; }
  * which touches neither the FAT nor the directory; create only if it is not there. */
 UVM2_COLD static int save_to(const char *path, const struct uvm2_config *c, unsigned mask)
 {
-    char txt[256];
+    /* ONE SECTOR, the most uvm2_sd_overwrite writes. The stage's sixteen lines took the
+     * game's file past the 256 this used to be; a field that would not fit is left out
+     * (it reads back as its default) rather than written past the buffer. */
+    char txt[512];
     int p = 0, k;
     for (k = 0; k < N_FIELDS; k++) {
         const unsigned bit = FIELDS[k].bit;
         if (mask ? !(bit & mask) : (bit != 0)) continue;
+        /* a stage row still at 1:1 and centred is not written: it is what a missing line reads as */
+        if (bit == UVM2_SETTING_STAGE) {
+            const int32_t v = *field_of((struct uvm2_config *)c, k);
+            const int is_size = FIELDS[k].n[7] == 'w' || FIELDS[k].n[7] == 'h';
+            if (v == (is_size ? UVM2_STAGE_UNIT : 0)) continue;
+        }
+        if (p > (int)sizeof txt - 40) break;      /* a name, a sign, ten digits, a newline */
         p += put_field(txt + p, FIELDS[k].n, *field_of((struct uvm2_config *)c, k));
     }
     if (p == 0) return 1;                       /* nothing to save here: not a failure */

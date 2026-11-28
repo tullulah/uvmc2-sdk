@@ -287,6 +287,25 @@ UVM2_COLD static void shape_pattern(int32_t aspect_q8, int32_t win_x, int32_t wi
     uvm2_draw_move_abs(-wx, -wy);
     uvm2_draw_delta(2 * wx, 0); uvm2_draw_delta(0, 2 * wy); uvm2_draw_delta(-2 * wx, 0); uvm2_draw_delta(0, -2 * wy);
 }
+/* THE GAME'S OWN PLAYFIELD, for STAGE (uvm2_config_stage_ref): drawn the way v_directDraw32
+ * draws the game -- uvm2_view_map, then 1/16 of a unit with VS_Q4's rounding -- so the stage
+ * moves it exactly as it moves the game. */
+#define STAGE_REF_Q4(v) ((int)(((v) < 0 ? (long)(v) * 16 - 63 : (long)(v) * 16 + 63) / 127))
+UVM2_COLD static void stage_ref_pattern(const int16_t *r)
+{
+    while (*r) {
+        const int n = *r++;
+        int px = 0, py = 0;
+        for (int i = 0; i < n; i++, r += 2) {
+            int32_t x = r[0], y = r[1];
+            uvm2_view_map(&x, &y);
+            const int qx = STAGE_REF_Q4(x), qy = STAGE_REF_Q4(y);
+            if (i == 0) uvm2_draw_move_abs_q4(qx, qy);
+            else        uvm2_draw_delta_q4(qx - px, qy - py);
+            px = qx; py = qy;
+        }
+    }
+}
 #define FIG_AUTO 0
 #define FIG_TEXT 1
 #define FIG_WHEEL 2
@@ -334,7 +353,8 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
      * with nothing to say so. */
     /* Sixteen: the console's four, the shape's three, FIGURE and every game setting there is,
      * with room. It was 12, EXACTLY full once the shape's three came in. */
-    struct field fields[16];
+    /* Twenty: STAGE's four took sixteen to exactly full again. */
+    struct field fields[20];
     int n = 0;
     fields[n++] = (struct field){ "ZERO",   &c.zero,       0, 255, 1 };
     fields[n++] = (struct field){ "BRIGHT", &c.bright,     0, 127, 1 };
@@ -370,6 +390,17 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
          * past LBL_AUDIO's end. */
         if (c.audio < 0 || c.audio > 1) c.audio = 0;
         if (mine & UVM2_SETTING_AUDIO)  fields[n++] = (struct field){ "AUDIO",  &c.audio,      0, 1, 1, LBL_AUDIO };
+        /* THE STAGE, to fit the picture under an overlay (uvm2_draw.h): the slot the game has
+         * in force, which is slot 0 for every game that has only one. Width and height in
+         * per mille, the offset in device units. Everything on this screen moves with it,
+         * which is the point: the figure is what is being put in place. */
+        if (mine & UVM2_SETTING_STAGE) {
+            int32_t *st = c.stage[uvm2_stage_slot_current()];
+            fields[n++] = (struct field){ "STAGE W", &st[0], UVM2_STAGE_MIN, UVM2_STAGE_MAX, 2 };
+            fields[n++] = (struct field){ "STAGE H", &st[1], UVM2_STAGE_MIN, UVM2_STAGE_MAX, 2 };
+            fields[n++] = (struct field){ "STAGE X", &st[2], -UVM2_STAGE_OFF_MAX, UVM2_STAGE_OFF_MAX, 1 };
+            fields[n++] = (struct field){ "STAGE Y", &st[3], -UVM2_STAGE_OFF_MAX, UVM2_STAGE_OFF_MAX, 1 };
+        }
     }
     int sel = 0, saved = 0;
     /* THE STICK'S REST POSITION IS NOT ZERO, AND ASSUMING IT WAS BROKE THIS SCREEN.
@@ -429,6 +460,12 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
         } else if (fields[sel].value == &c.aspect_q8 || fields[sel].value == &c.win_x ||
                    fields[sel].value == &c.win_y) {
             shape_pattern(c.aspect_q8, c.win_x, c.win_y);   /* the shape's own pattern */
+        } else if (fields[sel].name[0] == 'S' && fields[sel].name[1] == 'T') {
+            /* THE STAGE: the game's own playfield if it registered one, else the frame */
+            const int16_t *ref = uvm2_config_stage_ref_get();
+            if (ref) stage_ref_pattern(ref);
+            else if (figure) figure();
+            else shape_pattern(c.aspect_q8, c.win_x, c.win_y);
         } else if (figure) {
             figure();                     /* the game's, see above */
         } else {

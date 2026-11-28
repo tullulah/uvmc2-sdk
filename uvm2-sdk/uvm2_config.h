@@ -120,6 +120,10 @@ struct uvm2_config {
      * their own buttons left it at (uvm2_usbaudio.c, 0..16), stored as level + 1 so that 0,
      * from a file without it, keeps the default. Appended like the others. */
     int32_t usb_volume;
+    /* THE GAME'S STAGE, per game and per screen: { width, height } in per mille and { x, y }
+     * in device units, one row per overlay (uvm2_draw.h, uvm2_stage). Appended like the
+     * others; a 0 width or height, from a file without them, is 1000. */
+    int32_t stage[4][4];
 };
 extern volatile int32_t uvm2_setting_hz, uvm2_setting_menu, uvm2_setting_rotate;
 /* The refresh the game was built for (UVM2_HZ; 50 when that is 0 or unset): what
@@ -159,6 +163,10 @@ enum {
     /* TURN WITH STICK / BUTTONS (uvm2_setting_turn), a line on the OPTIONS screen. Only for a
      * game that can turn both ways and says so; it names both layouts (uvm2_config_turn). */
     UVM2_SETTING_TURN = 128u,
+    /* THE STAGE'S SIZE AND POSITION (uvm2_draw.h, uvm2_stage), for fitting the picture under
+     * an overlay: STAGE W / H / X / Y on the calibration screen, saved in the game's file.
+     * Declared by OPTIONS, so every game with the options screen has it. */
+    UVM2_SETTING_STAGE = 256u,
 };
 /* Brightness gain in percent, 100 = exactly what the game asks for. */
 extern volatile int32_t uvm2_setting_bright;
@@ -247,6 +255,15 @@ void uvm2_config_game(const char *name, unsigned settings);
  *  screen shows the config name given to uvm2_config_game. Call it from uvm2_game_settings. */
 void uvm2_config_title(const char *title);
 const char *uvm2_config_title_get(void);
+/** THE STAGE'S REFERENCE FIGURE: what the calibration screen draws while STAGE W / H / X / Y
+ *  is selected, so the picture is fitted under the overlay against the game's own playfield
+ *  and not a generic frame. int16 polylines in v_directDraw32's units, { n, x0, y0, ... } and
+ *  a 0 at the end, as uvm2-sdk/tools/stage_ref.py writes them from a frame captured in the
+ *  emulator (CAPTURA). Compiled into the game: nothing is read off the card. Optional: without
+ *  it the screen draws the window frame. Call it from uvm2_game_settings. */
+#define UVM2_HAS_STAGE_REF 1
+void uvm2_config_stage_ref(const int16_t *ref);
+const int16_t *uvm2_config_stage_ref_get(void);
 
 /** THE STANDARD OPTIONS SCREEN (uvm2_options.c). PLAY, then whichever of SCREEN (ROTATE),
  *  SOUND (AUDIO), REFRESH, BRIGHTNESS the game has, CALIBRATE, and START IN MENU / IN GAME.

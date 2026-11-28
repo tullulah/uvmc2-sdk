@@ -62,6 +62,32 @@ int  uvm2_draw_rotated(void);
 #define UVM2_HAS_VIEW_FIT 1     /* from v1.4.11: a game can test for it */
 void uvm2_view_field(int x0, int x1, int y0, int y1, int aw, int ah);
 void uvm2_view_map(int32_t *x, int32_t *y);
+
+/* ── THE GAME'S STAGE: SIZE AND POSITION ON THE TUBE, PER GAME ────────────────────────────
+ *
+ * For an OVERLAY: the plastic sheet in front of the tube is fixed, and the picture has to be
+ * stretched and moved until it sits under it. Four numbers: width and height in per mille
+ * (1000 = as drawn), and the offset in device units (+x right, +y up on the tube). Applied to
+ * everything this layer draws, after the rotation and after uvm2_view_map.
+ *
+ * FOUR SLOTS, because a game can have one overlay per screen (Donkey Kong has four, 25 m to
+ * 100 m). The game says which one is in force with uvm2_stage_slot(); one that never calls it
+ * uses slot 0, and that is the one the calibration screen edits. The values live in
+ * uvm2_stage[slot][0..3] = { w, h, x, y }; after changing them, uvm2_stage_refresh() (which
+ * uvm2_config_apply calls). They are a GAME setting (UVM2_SETTING_STAGE), saved in
+ * config/<GAME>.CFG as stage1_w ... stage4_y.
+ *
+ * A game that must also build against an SDK without it: `#ifdef UVM2_HAS_STAGE`. */
+#define UVM2_HAS_STAGE      1
+#define UVM2_STAGE_SLOTS    4
+#define UVM2_STAGE_UNIT     1000
+#define UVM2_STAGE_MIN      500     /* half the size ...           */
+#define UVM2_STAGE_MAX      1500    /* ... to half as big again     */
+#define UVM2_STAGE_OFF_MAX  64      /* half the tube's half-width   */
+extern volatile int32_t uvm2_stage[UVM2_STAGE_SLOTS][4];
+void uvm2_stage_slot(int slot);
+int  uvm2_stage_slot_current(void);
+void uvm2_stage_refresh(void);
 /* The half extents of what a Vectrex's tube shows, in deflection units (a device unit is 127
  * of them), when the console has not been told its own (WIN X / WIN Y in the calibration
  * screen): what one console showed, measured by photograph. uvm2_draw.c says how it is used. */

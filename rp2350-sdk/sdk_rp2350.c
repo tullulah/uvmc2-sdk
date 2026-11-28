@@ -173,6 +173,10 @@ struct uvm2_api {
     uint32_t (*file_size)(void);
     /* version 11: how much of each of the executor's gaps the card may have (uvm2_cart_file.h) */
     void (*file_set_gap_us)(uint32_t);
+    /* version 12: which of the game's stages is in force (uvm2_draw.h, uvm2_stage), and the
+     * playfield the calibration screen fits it against (uvm2_config_stage_ref) */
+    void (*stage_slot)(int);
+    void (*config_stage_ref)(const int16_t *);
 };
 #define UVM2_API        ((const struct uvm2_api *)0x20077000u)
 #define UVM2_API_MAGIC  0x50415356u   /* 'VSAP' */
@@ -191,9 +195,24 @@ static void api_raster(int x, int y, const unsigned char *s, int n) {
 #define BEAM_RASTER(x,y,s,n) api_raster((x),(y),(s),(n))
 /* THE SDK'S CONFIGURATION API, the same shape as uvm2_config.h, over the table. */
 volatile int32_t uvm2_setting_hz = 50, uvm2_setting_menu = 1;
+/* A BIOS older than the stage fills the struct only as far as it knows it: the stage's rows
+ * start at 1:1 and centred, so what it leaves untouched reads as "not set". */
+static void stage_defaults(struct uvm2_config *c) {
+    for (int k = 0; k < 4; k++) { c->stage[k][0] = c->stage[k][1] = 1000; c->stage[k][2] = c->stage[k][3] = 0; }
+}
 void uvm2_config_current(struct uvm2_config *c) {
+    stage_defaults(c);
     UVM2_API->config_current((int32_t *)c);
     c->hz = uvm2_setting_hz; c->start_menu = uvm2_setting_menu;
+}
+void uvm2_stage_slot(int slot)
+{
+    if (UVM2_API->magic == UVM2_API_MAGIC && UVM2_API->version >= 12u) UVM2_API->stage_slot(slot);
+}
+/* The figure stays in the game's image; the BIOS's calibration screen reads it from there. */
+void uvm2_config_stage_ref(const int16_t *ref)
+{
+    if (UVM2_API->magic == UVM2_API_MAGIC && UVM2_API->version >= 12u) UVM2_API->config_stage_ref(ref);
 }
 void uvm2_config_apply(const struct uvm2_config *c) {
     uvm2_setting_hz = (c->hz == 60) ? 60 : (c->hz == 0) ? 0 : 50;
@@ -201,7 +220,7 @@ void uvm2_config_apply(const struct uvm2_config *c) {
     UVM2_API->config_apply((const int32_t *)c);
 }
 int uvm2_config_save(void) {
-    struct uvm2_config c; UVM2_API->config_current((int32_t *)&c);
+    struct uvm2_config c; stage_defaults(&c); UVM2_API->config_current((int32_t *)&c);
     c.hz = uvm2_setting_hz; c.start_menu = uvm2_setting_menu;
     UVM2_API->config_apply((const int32_t *)&c);
     return UVM2_API->config_save();
@@ -209,7 +228,7 @@ int uvm2_config_save(void) {
 void uvm2_set_refresh(unsigned hz) { UVM2_API->set_refresh(hz); }
 /* At game startup: the settings the BIOS launched it with. */
 static void dc_cfg_init(void) {
-    struct uvm2_config c; UVM2_API->config_current((int32_t *)&c);
+    struct uvm2_config c; stage_defaults(&c); UVM2_API->config_current((int32_t *)&c);
     uvm2_setting_hz = c.hz; uvm2_setting_menu = c.start_menu;
 }
 

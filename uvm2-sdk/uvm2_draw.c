@@ -206,6 +206,9 @@ static int      s_y     = 0;        /* value currently held by the Y S/H  */
 static int      s_z     = 0;        /* value currently held by the Z S/H  */
 static int      s_pos_x = 0;        /* beam position since the last centre */
 static int      s_pos_y = 0;
+/* A re-zero has left the beam at the tube's centre, off the game's stage origin (see
+ * uvm2_stage_* further down): the next relative move pays it. */
+static int      s_stage_owed = 1;
 
 static uint32_t s_frame_cycles;     /* bus cycles the last frame really took */
 /* Ramp cycles for a full-scale delta. 160 puts it at THE CARTRIDGE'S SIZE, checked on
@@ -784,7 +787,7 @@ static void via_setup(void)
         emit(UVM2_VIA_PORTB, 0xE2, 9);    /* channel 1's window */
         emit(UVM2_VIA_PORTB, 0xE1, 58);   /* and its settling before the Z */
         s_pcr = 0xCC; s_portb = 0xE1; s_porta = 0x00; s_porta_stale = 0;
-        s_pos_x = 0; s_pos_y = 0;
+        s_pos_x = 0; s_pos_y = 0; s_stage_owed = 1;
         return;
     }
     set_porta(0x00, 0);
@@ -799,7 +802,7 @@ static void via_setup(void)
     set_porta(UVM2_Z_PRIME, 0);
     mux_sample(UVM2_MUX_Z,       UVM2_HOLD_DELAY);
 
-    s_y = 0; s_z = UVM2_Z_PRIME; s_pos_x = 0; s_pos_y = 0;
+    s_y = 0; s_z = UVM2_Z_PRIME; s_pos_x = 0; s_pos_y = 0; s_stage_owed = 1;
 }
 
 
@@ -1051,6 +1054,9 @@ extern volatile int32_t uvm2_min_gap;
 
 void uvm2_draw_reset(void)
 {
+    /* Every path below leaves the beam at the tube's centre, which is not the stage's origin
+     * when the stage is offset: a relative caller's first move has to add it (see stage_*). */
+    s_stage_owed = 1;
     /* BLANK BEFORE CLAMPING THE ZERO. With keep-lit (the SR dialect) the beam arrives at the
      * re-zero still LIT; the blanking lives in beam_off() and set_zero(1) calls it too, but
      * here we also have to blank BEFORE re-priming the reference (mux). */
@@ -2508,7 +2514,81 @@ void uvm2_view_map(int32_t *x, int32_t *y)
 
 #define ROTATE(X, Y) do { if (s_rotate) { const int rotate_t_ = (X); (X) = (Y); (Y) = -rotate_t_; } } while (0)
 
-void uvm2_draw_move(int dx, int dy){ ROTATE(dx, dy); split(dx * UVM2_Q, dy * UVM2_Q, move_one); }
+/* ── THE GAME'S STAGE: ITS SIZE AND WHERE IT SITS ON THE TUBE (see uvm2_draw.h) ───────────
+ *
+ * A gain per axis and an offset, applied AFTER the rotation, so they are the tube's own
+ * across and up whatever the game's orientation, and after uvm2_view_map (which runs in the
+ * caller, on the game's units), so a fitted picture can still be nudged onto an overlay.
+ *
+ * THE GAIN IS LINEAR, so it goes on every jump and every stroke alike, absolute or relative.
+ * THE OFFSET ONLY MEANS SOMETHING FOR A POSITION, and this layer has two kinds of caller: the
+ * absolute jumps (v_directDraw32's path, which is every port), where it is added to the
+ * target; and the relative ones that start from a re-zero (uvm2_text, VPy), which assume the
+ * beam is at the game's origin. For those the origin is OWED from every re-zero until the
+ * first thing drawn, and it is paid then: folded into the jump if the game jumps, or as a
+ * blanked jump of its own if it strokes straight away.
+ *
+ * Off (1000, 1000, 0, 0) costs one test per call and changes nothing, which is what every
+ * game that never set it gets. */
+volatile int32_t uvm2_stage[UVM2_STAGE_SLOTS][4] = {
+    { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 }, { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 },
+    { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 }, { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 },
+};
+static int     s_stage_slot;
+static int     s_stage_on;                 /* anything but the identity in force */
+static int32_t s_stage_w = UVM2_STAGE_UNIT, s_stage_h = UVM2_STAGE_UNIT;
+static int32_t s_stage_x, s_stage_y;       /* the offset, in INTERNAL units */
+/* (s_stage_owed is declared with s_pos_x, at the top: every re-zero sets it.) */
+
+/* The slot in force, copied out of uvm2_stage[] so the draw path reads plain statics. A value
+ * outside its range (a file edited by hand, a struct from an older game) reads as the identity
+ * for that axis rather than flinging the picture off the tube. */
+void uvm2_stage_refresh(void)
+{
+    const volatile int32_t *s = uvm2_stage[s_stage_slot];
+    const int32_t w = s[0], h = s[1], x = s[2], y = s[3];
+    s_stage_w = (w >= UVM2_STAGE_MIN && w <= UVM2_STAGE_MAX) ? w : UVM2_STAGE_UNIT;
+    s_stage_h = (h >= UVM2_STAGE_MIN && h <= UVM2_STAGE_MAX) ? h : UVM2_STAGE_UNIT;
+    s_stage_x = (x >= -UVM2_STAGE_OFF_MAX && x <= UVM2_STAGE_OFF_MAX) ? x * (int32_t)UVM2_Q : 0;
+    s_stage_y = (y >= -UVM2_STAGE_OFF_MAX && y <= UVM2_STAGE_OFF_MAX) ? y * (int32_t)UVM2_Q : 0;
+    s_stage_on = s_stage_w != UVM2_STAGE_UNIT || s_stage_h != UVM2_STAGE_UNIT
+              || s_stage_x != 0 || s_stage_y != 0;
+}
+
+void uvm2_stage_slot(int slot)
+{
+    if (slot < 0 || slot >= UVM2_STAGE_SLOTS || slot == s_stage_slot) return;
+    s_stage_slot = slot;
+    uvm2_stage_refresh();
+}
+
+int uvm2_stage_slot_current(void) { return s_stage_slot; }
+
+static int stage_mul(int v, int32_t k)
+{
+    const int64_t p = (int64_t)v * k;
+    return (int)((p + (p < 0 ? -(UVM2_STAGE_UNIT / 2) : UVM2_STAGE_UNIT / 2)) / UVM2_STAGE_UNIT);
+}
+#define STAGE_GAIN(X, Y) do { if (s_stage_on) { (X) = stage_mul((X), s_stage_w); \
+                                                (Y) = stage_mul((Y), s_stage_h); } } while (0)
+
+/* A relative jump, internal units: the gain, and the origin if a re-zero still owes it. */
+static void stage_move_rel(int dx, int dy)
+{
+    STAGE_GAIN(dx, dy);
+    if (s_stage_owed) { dx += s_stage_x; dy += s_stage_y; s_stage_owed = 0; }
+    split(dx, dy, move_one);
+}
+/* Before a relative STROKE: the origin, if owed, as a blanked jump of its own. */
+static void stage_pay_origin(void)
+{
+    if (s_stage_owed) {
+        s_stage_owed = 0;
+        if (s_stage_x || s_stage_y) move_rel_internal(s_stage_x, s_stage_y);
+    }
+}
+
+void uvm2_draw_move(int dx, int dy){ ROTATE(dx, dy); stage_move_rel(dx * UVM2_Q, dy * UVM2_Q); }
 /* THE RELATIVE JUMP IN 1/16 OF A UNIT, for VPy (SYS_MOVE_Q4): the compiler carries the
  * position in subunits and asks for the jump in the same ones; without UVM2_SUBUNITS it
  * rounds. */
@@ -2516,9 +2596,9 @@ void uvm2_draw_move_q4(int dx_q4, int dy_q4)
 {
     ROTATE(dx_q4, dy_q4);
 #if UVM2_Q_BITS > 0
-    split(dx_q4, dy_q4, move_one);
+    stage_move_rel(dx_q4, dy_q4);
 #else
-    split((dx_q4 + (dx_q4 < 0 ? -8 : 8)) / 16, (dy_q4 + (dy_q4 < 0 ? -8 : 8)) / 16, move_one);
+    stage_move_rel((dx_q4 + (dx_q4 < 0 ? -8 : 8)) / 16, (dy_q4 + (dy_q4 < 0 ? -8 : 8)) / 16);
 #endif
 }
 
@@ -2554,7 +2634,14 @@ static void delta_one(int dx, int dy)
     uvm2_stats.ramp_cycles += t1;
 }
 
-void uvm2_draw_delta(int dx, int dy){ ROTATE(dx, dy); split(dx * UVM2_Q, dy * UVM2_Q, delta_one); }
+void uvm2_draw_delta(int dx, int dy)
+{
+    ROTATE(dx, dy);
+    dx *= UVM2_Q; dy *= UVM2_Q;
+    STAGE_GAIN(dx, dy);
+    stage_pay_origin();
+    split(dx, dy, delta_one);
+}
 
 /* THE SAME ONE IN 1/16 OF A UNIT. This is the one that lets you ask for what integers
  * cannot — a stroke of 2.5 units, or one of half a unit, which in integers DISAPPEARS.
@@ -2564,10 +2651,13 @@ void uvm2_draw_delta_q4(int dx_q4, int dy_q4)
 {
     ROTATE(dx_q4, dy_q4);
 #if UVM2_Q_BITS > 0   /* the API's unit is the INTERNAL one; see UVM2_Q_BITS */
-    split(dx_q4, dy_q4, delta_one);
+    int dx = dx_q4, dy = dy_q4;
 #else
-    split((dx_q4 + (dx_q4 < 0 ? -8 : 8)) / 16, (dy_q4 + (dy_q4 < 0 ? -8 : 8)) / 16, delta_one);
+    int dx = (dx_q4 + (dx_q4 < 0 ? -8 : 8)) / 16, dy = (dy_q4 + (dy_q4 < 0 ? -8 : 8)) / 16;
 #endif
+    STAGE_GAIN(dx, dy);
+    stage_pay_origin();
+    split(dx, dy, delta_one);
 }
 
 /* A STRAIGHT LINE WITH GAPS, IN A SINGLE RAMP.
@@ -2582,6 +2672,8 @@ void uvm2_draw_delta_q4(int dx_q4, int dy_q4)
 void uvm2_draw_delta_patterned(int dx, int dy, const unsigned char *gaps, int n)
 {
     ROTATE(dx, dy);
+    STAGE_GAIN(dx, dy);
+    stage_pay_origin();
     int32_t vx, vy; uint32_t t1;
     s_pos_x += dx;
     s_pos_y += dy;
@@ -2675,6 +2767,8 @@ int uvm2_draw_sweep_sr(int dx, int dy, const unsigned char *pattern, int n, int 
     ROTATE(dx, dy);
     int32_t vx, vy; uint32_t t1;
     if (n < 1 || step < 1) return 0;
+    STAGE_GAIN(dx, dy);        /* the line's length; the cell itself cannot stretch (below) */
+    stage_pay_origin();
 
     /* THE CELL IS THE SHIFTS, AND IT CANNOT BE STRETCHED.
      *
@@ -2801,16 +2895,26 @@ int uvm2_draw_sweep_sr(int dx, int dy, const unsigned char *pattern, int n, int 
  * after multiplying by UVM2_Q — and without the define that multiplied by 1 and divided by
  * 16: the drawing shrank and the jumps went from 180 to 406 per frame. The conversion has to
  * be in EVERY entry point, not chained. */
-void uvm2_draw_move_abs(int x, int y) { ROTATE(x, y); move_abs_internal(x * UVM2_Q, y * UVM2_Q); }
+/* An absolute position onto the stage: the gain about the game's origin, then the offset. */
+static void stage_move_abs(int x, int y)
+{
+    if (s_stage_on) {
+        x = stage_mul(x, s_stage_w) + s_stage_x;
+        y = stage_mul(y, s_stage_h) + s_stage_y;
+    }
+    move_abs_internal(x, y);
+}
+
+void uvm2_draw_move_abs(int x, int y) { ROTATE(x, y); stage_move_abs(x * UVM2_Q, y * UVM2_Q); }
 
 void uvm2_draw_move_abs_q4(int x_q4, int y_q4)
 {
     ROTATE(x_q4, y_q4);
 #if UVM2_Q_BITS > 0   /* the API's unit is the INTERNAL one; see UVM2_Q_BITS */
-    move_abs_internal(x_q4, y_q4);
+    stage_move_abs(x_q4, y_q4);
 #else
-    move_abs_internal((x_q4 + (x_q4 < 0 ? -8 : 8)) / 16,
-                     (y_q4 + (y_q4 < 0 ? -8 : 8)) / 16);
+    stage_move_abs((x_q4 + (x_q4 < 0 ? -8 : 8)) / 16,
+                   (y_q4 + (y_q4 < 0 ? -8 : 8)) / 16);
 #endif
 }
 
@@ -2878,6 +2982,9 @@ static void move_abs_internal(int x, int y)
         const int held = (s_pcr & UVM2_PCR_ZERO_OFF) == 0;
         if (far || many || held) uvm2_draw_reset();
     }
+    /* What follows lands on an absolute position, the stage's origin already in it (or not
+     * needed: a caller inside this file passes the beam's own). Nothing is owed after it. */
+    s_stage_owed = 0;
     int dx = x - s_pos_x;
     int dy = y - s_pos_y;
     if (dx != 0 || dy != 0) s_penup_pending = 0;   /* the jump blanks on its own account */
@@ -3415,6 +3522,7 @@ void uvm2_frame_end(void)
     set_zero(1, UVM2_ZERO_BASE + s_scale / 4u);
     s_pos_x = 0;
     s_pos_y = 0;
+    s_stage_owed = 1;
 
     /* AND THE FRAME'S LEFTOVER IS SPENT with commands, not in silence. */
     if (FRAME_FILLER) frame_filler();
