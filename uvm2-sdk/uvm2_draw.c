@@ -2538,6 +2538,7 @@ static int     s_stage_slot;
 static int     s_stage_on;                 /* anything but the identity in force */
 static int32_t s_stage_w = UVM2_STAGE_UNIT, s_stage_h = UVM2_STAGE_UNIT;
 static int32_t s_stage_x, s_stage_y;       /* the offset, in INTERNAL units */
+static int32_t s_stage_wq = 65536, s_stage_hq = 65536;   /* the gains, Q16: the draw path's */
 /* (s_stage_owed is declared with s_pos_x, at the top: every re-zero sets it.) */
 
 /* The slot in force, copied out of uvm2_stage[] so the draw path reads plain statics. A value
@@ -2551,6 +2552,9 @@ void uvm2_stage_refresh(void)
     s_stage_h = (h >= UVM2_STAGE_MIN && h <= UVM2_STAGE_MAX) ? h : UVM2_STAGE_UNIT;
     s_stage_x = (x >= -UVM2_STAGE_OFF_MAX && x <= UVM2_STAGE_OFF_MAX) ? x * (int32_t)UVM2_Q : 0;
     s_stage_y = (y >= -UVM2_STAGE_OFF_MAX && y <= UVM2_STAGE_OFF_MAX) ? y * (int32_t)UVM2_Q : 0;
+    /* Q16, rounded: per mille is three digits, Q16 resolves 1/65536, so nothing is lost */
+    s_stage_wq = (int32_t)(((int64_t)s_stage_w * 65536 + UVM2_STAGE_UNIT / 2) / UVM2_STAGE_UNIT);
+    s_stage_hq = (int32_t)(((int64_t)s_stage_h * 65536 + UVM2_STAGE_UNIT / 2) / UVM2_STAGE_UNIT);
     s_stage_on = s_stage_w != UVM2_STAGE_UNIT || s_stage_h != UVM2_STAGE_UNIT
               || s_stage_x != 0 || s_stage_y != 0;
 }
@@ -2564,28 +2568,35 @@ void uvm2_stage_slot(int slot)
 
 int uvm2_stage_slot_current(void) { return s_stage_slot; }
 
-static int stage_mul(int v, int32_t k)
+/* A value times a Q16 gain, rounded. A multiply and a shift: the M33 has no 64-bit divide,
+ * and the per-mille division it replaced was a library call on every stroke. */
+static inline int stage_mul(int v, int32_t kq)
 {
-    const int64_t p = (int64_t)v * k;
-    return (int)((p + (p < 0 ? -(UVM2_STAGE_UNIT / 2) : UVM2_STAGE_UNIT / 2)) / UVM2_STAGE_UNIT);
+    return (int)(((int64_t)v * kq + 32768) >> 16);
 }
-#define STAGE_GAIN(X, Y) do { if (s_stage_on) { (X) = stage_mul((X), s_stage_w); \
-                                                (Y) = stage_mul((Y), s_stage_h); } } while (0)
 
-/* A relative jump, internal units: the gain, and the origin if a re-zero still owes it. */
-static void stage_move_rel(int dx, int dy)
+/* ONE COPY OF THE STAGE, OUT OF LINE. Written into each draw entry point it came to ~2 KB of
+ * SRAM over the whole draw API, and six AAE ports stopped linking (2026-11-29). The entry
+ * points only test whether there is anything to do, which is the identity in every game that
+ * never set it. */
+#define STAGE_ANY() (s_stage_on | s_stage_owed)
+
+/* Before a relative STROKE: the gain, and the origin, if owed, as a blanked jump of its own. */
+static __attribute__((noinline)) void stage_rel(int *dx, int *dy)
 {
-    STAGE_GAIN(dx, dy);
-    if (s_stage_owed) { dx += s_stage_x; dy += s_stage_y; s_stage_owed = 0; }
-    split(dx, dy, move_one);
-}
-/* Before a relative STROKE: the origin, if owed, as a blanked jump of its own. */
-static void stage_pay_origin(void)
-{
+    if (s_stage_on) { *dx = stage_mul(*dx, s_stage_wq); *dy = stage_mul(*dy, s_stage_hq); }
     if (s_stage_owed) {
         s_stage_owed = 0;
         if (s_stage_x || s_stage_y) move_rel_internal(s_stage_x, s_stage_y);
     }
+}
+
+/* A relative jump, internal units: the gain, and the origin if a re-zero still owes it. */
+static __attribute__((noinline)) void stage_move_rel(int dx, int dy)
+{
+    if (s_stage_on) { dx = stage_mul(dx, s_stage_wq); dy = stage_mul(dy, s_stage_hq); }
+    if (s_stage_owed) { dx += s_stage_x; dy += s_stage_y; s_stage_owed = 0; }
+    split(dx, dy, move_one);
 }
 
 void uvm2_draw_move(int dx, int dy){ ROTATE(dx, dy); stage_move_rel(dx * UVM2_Q, dy * UVM2_Q); }
@@ -2638,8 +2649,7 @@ void uvm2_draw_delta(int dx, int dy)
 {
     ROTATE(dx, dy);
     dx *= UVM2_Q; dy *= UVM2_Q;
-    STAGE_GAIN(dx, dy);
-    stage_pay_origin();
+    if (STAGE_ANY()) stage_rel(&dx, &dy);
     split(dx, dy, delta_one);
 }
 
@@ -2655,8 +2665,7 @@ void uvm2_draw_delta_q4(int dx_q4, int dy_q4)
 #else
     int dx = (dx_q4 + (dx_q4 < 0 ? -8 : 8)) / 16, dy = (dy_q4 + (dy_q4 < 0 ? -8 : 8)) / 16;
 #endif
-    STAGE_GAIN(dx, dy);
-    stage_pay_origin();
+    if (STAGE_ANY()) stage_rel(&dx, &dy);
     split(dx, dy, delta_one);
 }
 
@@ -2672,8 +2681,7 @@ void uvm2_draw_delta_q4(int dx_q4, int dy_q4)
 void uvm2_draw_delta_patterned(int dx, int dy, const unsigned char *gaps, int n)
 {
     ROTATE(dx, dy);
-    STAGE_GAIN(dx, dy);
-    stage_pay_origin();
+    if (STAGE_ANY()) stage_rel(&dx, &dy);
     int32_t vx, vy; uint32_t t1;
     s_pos_x += dx;
     s_pos_y += dy;
@@ -2767,8 +2775,7 @@ int uvm2_draw_sweep_sr(int dx, int dy, const unsigned char *pattern, int n, int 
     ROTATE(dx, dy);
     int32_t vx, vy; uint32_t t1;
     if (n < 1 || step < 1) return 0;
-    STAGE_GAIN(dx, dy);        /* the line's length; the cell itself cannot stretch (below) */
-    stage_pay_origin();
+    if (STAGE_ANY()) stage_rel(&dx, &dy);   /* the line's length; the cell cannot stretch (below) */
 
     /* THE CELL IS THE SHIFTS, AND IT CANNOT BE STRETCHED.
      *
@@ -2896,11 +2903,11 @@ int uvm2_draw_sweep_sr(int dx, int dy, const unsigned char *pattern, int n, int 
  * 16: the drawing shrank and the jumps went from 180 to 406 per frame. The conversion has to
  * be in EVERY entry point, not chained. */
 /* An absolute position onto the stage: the gain about the game's origin, then the offset. */
-static void stage_move_abs(int x, int y)
+static __attribute__((noinline)) void stage_move_abs(int x, int y)
 {
     if (s_stage_on) {
-        x = stage_mul(x, s_stage_w) + s_stage_x;
-        y = stage_mul(y, s_stage_h) + s_stage_y;
+        x = stage_mul(x, s_stage_wq) + s_stage_x;
+        y = stage_mul(y, s_stage_hq) + s_stage_y;
     }
     move_abs_internal(x, y);
 }

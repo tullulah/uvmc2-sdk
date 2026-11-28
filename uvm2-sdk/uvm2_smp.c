@@ -356,7 +356,14 @@ unsigned uvm2_smp_pos(unsigned voice, unsigned fps)
  *
  * Written and read by the core that builds the list, like everything else here.
  * An empty ring is silence, counted (uvm2_smp_stream_starved): the game fell behind. */
-#define STREAM_RING       4096u            /* samples; a power of two */
+/* samples; a power of two. ONLY THE PITREX STREAMS (pitrex/uvm2_jack_pitrex.c: its jack is
+ * the console's DAC); the cartridges have a jack of their own and never open the stream, and
+ * 8 KB of SRAM for nothing pushed six AAE ports past the end of RAM (2026-11-29). */
+#ifdef UVM2_PITREX
+#define STREAM_RING       4096u
+#else
+#define STREAM_RING       16u
+#endif
 #define STREAM_FULL_SCALE 32768            /* the stream's range each side of zero */
 #define STREAM_DEV_MAX    (SMP_MID - 1)    /* the DAC's, each side of its midpoint */
 /* THE STREAM'S LEVEL FOLLOWS ITS OWN PEAK, because a fixed one cannot be right.
