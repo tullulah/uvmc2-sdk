@@ -2474,6 +2474,14 @@ void uvm2_view_field(int x0, int x1, int y0, int y1, int aw, int ah)
     s_view.on = 1;
 }
 
+/* The field declared, in the game's units: 1 and {x0, x1, y0, y1}, or 0 if none was. */
+int uvm2_view_field_get(int32_t f[4])
+{
+    if (!s_view.on) return 0;
+    f[0] = s_view.x0; f[1] = s_view.x1; f[2] = s_view.y0; f[3] = s_view.y1;
+    return 1;
+}
+
 /* THE SCALES, for the orientation and calibration in force. Lengths are in y units; an x
  * unit is k = aspect_q8/256 of them wide (vpy3d multiplies x by aspect_q8 to make a circle
  * round, so a physical length L along x takes L*k x units). */

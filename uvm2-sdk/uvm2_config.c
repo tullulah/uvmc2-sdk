@@ -253,6 +253,13 @@ void uvm2_config_game(const char *name, unsigned settings)
     if (settings & UVM2_SETTING_OPTIONS)
         settings |= UVM2_SETTING_MENU | UVM2_SETTING_HZ | UVM2_SETTING_BRIGHT
                   | UVM2_SETTING_BUTTONS | UVM2_SETTING_STAGE;
+#ifdef UVM2_PITREX
+    /* NO SOUND CHOICE ON A PITREX. Its "jack" is not a socket: it is the game's 16-bit mix sent to
+     * the console's own DAC (pitrex/uvm2_jack_pitrex.c), so both choices came out of the console,
+     * and SOUND VECTREX was silence in a game whose console version is gone (ESB with its packs,
+     * 2026-11-29). The line is not offered and the jack's path is the one taken. */
+    settings &= ~(unsigned)UVM2_SETTING_AUDIO;
+#endif
     s_game_settings = settings;
     if (!name || !*name) { s_game_path[0] = 0; return; }
     while (*d) s_game_path[p++] = *d++;
@@ -337,6 +344,9 @@ UVM2_COLD void uvm2_config_apply(const struct uvm2_config *c)
      * sends the cartridge's sound to USB headphones when they are plugged in. 2 (SOUND USB,
      * v1.4.15-17) reads as the cartridge. */
     uvm2_setting_audio = c->audio == 1;
+#ifdef UVM2_PITREX
+    uvm2_setting_audio = 0;   /* one path on a PiTrex: see uvm2_config_game */
+#endif
     /* ZERO IS "AN OLD FILE", as with the holds above: a shape of 0 means nothing was saved. */
     if (c->aspect_q8 > 0) uvm2_screen_aspect_q8 = c->aspect_q8;
     if (c->win_x > 0)     uvm2_screen_win_x = c->win_x;

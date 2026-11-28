@@ -461,11 +461,21 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
                    fields[sel].value == &c.win_y) {
             shape_pattern(c.aspect_q8, c.win_x, c.win_y);   /* the shape's own pattern */
         } else if (fields[sel].name[0] == 'S' && fields[sel].name[1] == 'T') {
-            /* THE STAGE: the game's own playfield if it registered one, else the frame */
+            /* THE STAGE: the edge of the game's own screen (its declared field: an overlay is
+             * cut to the cabinet's screen, so that is the first thing to line up), and the
+             * game's playfield on it if it registered one; with neither, the frame. */
             const int16_t *ref = uvm2_config_stage_ref_get();
+            int32_t f[4];
+            const int box = uvm2_view_field_get(f);
+            if (box) {
+                const int16_t edge[] = { 5, (int16_t)f[0], (int16_t)f[2], (int16_t)f[1], (int16_t)f[2],
+                                         (int16_t)f[1], (int16_t)f[3], (int16_t)f[0], (int16_t)f[3],
+                                         (int16_t)f[0], (int16_t)f[2], 0 };
+                stage_ref_pattern(edge);
+            }
             if (ref) stage_ref_pattern(ref);
-            else if (figure) figure();
-            else shape_pattern(c.aspect_q8, c.win_x, c.win_y);
+            else if (!box && figure) figure();
+            else if (!box) shape_pattern(c.aspect_q8, c.win_x, c.win_y);
         } else if (figure) {
             figure();                     /* the game's, see above */
         } else {

@@ -62,6 +62,9 @@ int  uvm2_draw_rotated(void);
 #define UVM2_HAS_VIEW_FIT 1     /* from v1.4.11: a game can test for it */
 void uvm2_view_field(int x0, int x1, int y0, int y1, int aw, int ah);
 void uvm2_view_map(int32_t *x, int32_t *y);
+/* The field the game declared: 1 and { x0, x1, y0, y1 } in its units, or 0 if it declared none.
+ * The calibration screen draws it as the edge of the game's screen while STAGE is edited. */
+int  uvm2_view_field_get(int32_t f[4]);
 
 /* ── THE GAME'S STAGE: SIZE AND POSITION ON THE TUBE, PER GAME ────────────────────────────
  *

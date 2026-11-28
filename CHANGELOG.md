@@ -13,6 +13,14 @@ entry says what changes for a game built with that version.
   per screen (`uvm2_stage_slot`). A game can register a reference figure taken from its own
   frames, drawn while a STAGE field is selected (`uvm2_config_stage_ref`, made by
   `uvm2-sdk/tools/stage_ref.py`). See `docs/calibration.md`.
+* New: while a STAGE field is selected the calibration screen draws the edge of the game's
+  screen (the field it declared with `uvm2_view_field`; `uvm2_view_field_get`), so every game has
+  something to line an overlay up against, with or without a reference figure of its own.
+* Changed: no SOUND line on a PiTrex. Its jack is the game's mix sent to the console's own DAC,
+  so both choices came out of the console; the jack's path is always taken there.
+* Fixed (against the first build of this version): six AAE ports no longer fitted in SRAM. The
+  PiTrex's 8 KB stream ring is only built for the PiTrex, and the stage is one out-of-line Q16
+  helper instead of a 64-bit divide written into every draw call.
 * New: the debug cartridge's BIOS API version 12 (`stage_slot`, `config_stage_ref`). Under an
   older BIOS the stage's rows start at 1:1 and the calls do nothing.
 * New: the SDK on a PiTrex, Raspberry Pi Zero 2 W and the first Pi Zero (`make pitrex`,
