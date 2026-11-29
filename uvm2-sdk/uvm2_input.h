@@ -24,6 +24,12 @@ uint32_t uvm2_read_axes(void);
  * behaves as on a real cart. 1: the centred analog value, 0 inside a small dead zone. */
 void uvm2_input_set_analog(int enable);
 
+/* Stick 2 is read too (two more analog reads each frame), centred and shaped like stick 1.
+ * Off by default: only a program that uses it pays for it — an emulated Vectrex, whose games
+ * may read either stick. Without it, J2X and J2Y are 0. */
+void uvm2_input_set_two_sticks(int enable);
+#define UVM2_HAS_TWO_STICKS 1
+
 /* SYS_PSG_WRITE / SYS_PSG_READ. */
 void    uvm2_psg_write(uint32_t reg, uint32_t value);
 uint8_t uvm2_psg_read(uint32_t reg);

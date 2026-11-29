@@ -49,6 +49,9 @@ static int s_analog = 0;
 
 void uvm2_input_set_analog(int enable) { s_analog = enable; }
 
+static int s_two_sticks = 0;
+void uvm2_input_set_two_sticks(int enable) { s_two_sticks = enable; }
+
 uint8_t uvm2_read_buttons(void)
 {
     uint8_t raw;
@@ -190,6 +193,22 @@ uint32_t uvm2_read_axes(void)
     }
     jx = shape(clamp8(centre_axis(jx, s_cx)));
     jy = shape(clamp8(centre_axis(jy, s_cy)));
+
+    /* STICK 2: channels 2 and 3 of the same mux, its own rest taken the first time it is read
+     * (it may be asked for long after stick 1). Missing until 2026-11-29: an emulated Vectrex
+     * on the PiTrex had nothing to give its games for stick 2. */
+    if (s_two_sticks) {
+        static int s_centred2, s_c2x, s_c2y;
+        j2x = read_axis_analog(2);
+        j2y = read_axis_analog(3);
+        if (!s_centred2) {
+            s_c2x = (j2x > -REST_MAX && j2x < REST_MAX) ? j2x : 0;
+            s_c2y = (j2y > -REST_MAX && j2y < REST_MAX) ? j2y : 0;
+            s_centred2 = 1;
+        }
+        j2x = shape(clamp8(centre_axis(j2x, s_c2x)));
+        j2y = shape(clamp8(centre_axis(j2y, s_c2y)));
+    }
 
     uvm2_via_write(UVM2_VIA_PORTB, UVM2_PB_IDLE);
 
