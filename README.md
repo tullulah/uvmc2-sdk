@@ -80,6 +80,11 @@ and in `uvm2-sdk/monitor/`.
   float result can differ from the console's in its last bits. Nothing may
   depend on bit-exact float results across targets.
 
+## One file per game, for every board
+
+The Universal Vectrex Package (`make uvp`): a game's UVMC2 and PiTrex executables and its data
+in one `.uvp`, installed by the board itself: [docs/uvp.md](docs/uvp.md).
+
 ## Fitting a game under an overlay
 
 The calibration screen's STAGE W / H / X / Y, and how to give a game a reference figure taken
