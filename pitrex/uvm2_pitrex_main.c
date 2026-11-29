@@ -382,11 +382,32 @@ int uvm2_pitrex_park_core1(void)
     return 1;
 }
 
+/* THE WHOLE MACHINE AGAIN: the BCM's watchdog, ten ticks, a full reset. The firmware starts the
+ * card's bootstrap and the menu as at power-on. For a program that has no other way out. */
+#define PM_PASSWORD  0x5A000000u
+#define PM_RSTC      (*(volatile uint32_t *)(UVM2_PITREX_PERI_BASE + 0x10001Cu))
+#define PM_WDOG      (*(volatile uint32_t *)(UVM2_PITREX_PERI_BASE + 0x100024u))
+void uvm2_pitrex_reboot(void)
+{
+    uvm2_pitrex_park_core1();
+    PM_WDOG = PM_PASSWORD | 10u;
+    PM_RSTC = PM_PASSWORD | (PM_RSTC & ~0x30u) | 0x20u;   /* full reset */
+    for (;;) { }
+}
+
 void uvm2_pitrex_to_menu(void)
 {
     if (!uvm2_pitrex_has_menu()) { uvm2_pitrex_to_menu_refused = UVM2_TO_MENU_NO_MENU; return; }
     GlobalMemSettings *st = *(GlobalMemSettings **)SETTING_STORE;
-    if (st->flags & FLAG_LOADER_RUNNING) { uvm2_pitrex_to_menu_refused = UVM2_TO_MENU_IS_MENU; return; }
+    /* "THIS IS THE MENU" IS WHERE ITS WAY BACK LIVES, not a flag. A program runs from 0x8000 and
+     * ends far below the menu's image (LOADER_START, 64 MB): the menu's re-entry is past this
+     * image's end. Only the menu itself holds it below. The flag the menu clears when it
+     * starts a program (FLAG_LOADER_RUNNING) was read set by the calibration program after a
+     * first start, and it refused to go back: "NO WAY BACK: 2" (2026-11-29). */
+    {
+        extern char __end__[];
+        if ((uintptr_t)st->loader < (uintptr_t)__end__) { uvm2_pitrex_to_menu_refused = UVM2_TO_MENU_IS_MENU; return; }
+    }
     if (!uvm2_pitrex_park_core1()) { uvm2_pitrex_to_menu_refused = UVM2_TO_MENU_CORE1; return; }   /* the loader takes the bus */
     uvm2_pitrex_report();                              /* how the program was doing when it was left */
     {

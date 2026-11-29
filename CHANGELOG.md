@@ -16,6 +16,10 @@ entry says what changes for a game built with that version.
 * New: while a STAGE field is selected the calibration screen draws the edge of the game's
   screen (the field it declared with `uvm2_view_field`; `uvm2_view_field_get`), so every game has
   something to line an overlay up against, with or without a reference figure of its own.
+* Fixed: on a PiTrex, the calibration program started by the menu on a console with no
+  calibration saved and then said "NO WAY BACK: 2" instead of returning: whether a program is the
+  menu itself now comes from where the menu's way back lives, not from a flag. New
+  `uvm2_pitrex_reboot()` (the watchdog) for a program that has no other way out.
 * Changed: no SOUND line on a PiTrex. Its jack is the game's mix sent to the console's own DAC,
   so both choices came out of the console; the jack's path is always taken there.
 * Fixed (against the first build of this version): six AAE ports no longer fitted in SRAM. The

@@ -100,6 +100,8 @@ void uvm2_pitrex_to_menu(void);
 #define UVM2_TO_MENU_NO_MENU 1    /* the card's kernel is this program: there is no menu */
 #define UVM2_TO_MENU_IS_MENU 2    /* this program is the menu */
 #define UVM2_TO_MENU_CORE1   3    /* core 1 did not leave the bus in time */
+/* A full reset (the watchdog): the card's bootstrap and the menu again, as at power-on. */
+void uvm2_pitrex_reboot(void);
 extern int uvm2_pitrex_to_menu_refused;
 void uvm2_pitrex_menu_poll(void);
 int  uvm2_pitrex_park_core1(void);   /* core 1 off the bus, parked: before handing the machine over */
