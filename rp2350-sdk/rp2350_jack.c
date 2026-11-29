@@ -108,6 +108,11 @@ int uvm2_jack_space(void)
     return uvm2_usbaudio_playing() ? uvm2_usbaudio_space() : 0;
 }
 
+int uvm2_jack_queued(void)
+{
+    return s_on && uvm2_usbaudio_playing() ? uvm2_usbaudio_queued() : 0;
+}
+
 void uvm2_jack_write_lr(const int16_t *l, const int16_t *r, int n) { uvm2_usbaudio_write_lr(l, r, n); }
 
 void uvm2_jack_write(const int16_t *s, int n) { uvm2_usbaudio_write_lr(s, s, n); }

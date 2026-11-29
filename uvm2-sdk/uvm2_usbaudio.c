@@ -649,6 +649,8 @@ int uvm2_usbaudio_space(void)
     return fill >= PREFILL ? 0 : (int)(PREFILL - fill);
 }
 
+int uvm2_usbaudio_queued(void) { return s_state == ST_PLAY ? (int)(s_w - s_r) : 0; }
+
 int uvm2_usbaudio_playing(void) { return s_state == ST_PLAY; }
 int uvm2_usbaudio_volume(void) { return s_mute ? -s_vol - 1 : s_vol; }
 void uvm2_usbaudio_set_volume(int v) { s_vol = v < 0 ? 0 : v > VOL_STEPS ? VOL_STEPS : v; s_mute = 0; set_gain(); s_vol_saved = s_vol; }
@@ -691,6 +693,7 @@ void uvm2_usbaudio_start(uint32_t *ring, uint32_t words) { (void)ring; (void)wor
 void uvm2_usbaudio_poll(void) { }
 void uvm2_usbaudio_write_lr(const int16_t *l, const int16_t *r, int n) { (void)l; (void)r; (void)n; }
 int  uvm2_usbaudio_space(void) { return 0; }
+int  uvm2_usbaudio_queued(void) { return 0; }
 int  uvm2_usbaudio_playing(void) { return 0; }
 int  uvm2_usbaudio_volume(void) { return 0; }
 void uvm2_usbaudio_set_volume(int v) { (void)v; }

@@ -262,6 +262,13 @@ int uvm2_jack_space(void)
     return ahead >= AHEAD ? 0 : (int)(AHEAD - ahead);
 }
 
+int uvm2_jack_queued(void)
+{
+    if (!s_ok) return 0;
+    if (s_usb) return uvm2_usbaudio_queued();
+    return (int)((s_w - read_pos()) & (RING_WORDS - 1u));
+}
+
 void uvm2_jack_write(const int16_t *s, int n)
 {
     if (!s_ok) return;
@@ -328,6 +335,7 @@ int uvm2_jack_init(void)
     return 1;
 }
 int uvm2_jack_space(void) { s_owed = UVM2_JACK_RATE / 50; return s_owed; }
+int uvm2_jack_queued(void) { return 0; }
 void uvm2_jack_write(const int16_t *s, int n) { if (s_log) fwrite(s, 2, (size_t)n, s_log); }
 /* Interleaved off the cartridge, which is what a .wav of it wants anyway. */
 void uvm2_jack_write_lr(const int16_t *l, const int16_t *r, int n)

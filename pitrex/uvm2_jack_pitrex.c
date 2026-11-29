@@ -64,6 +64,11 @@ int uvm2_jack_space(void)
     return fill >= JACK_AHEAD ? 0 : (int)(JACK_AHEAD - fill);
 }
 
+int uvm2_jack_queued(void)
+{
+    return s_on ? (int)uvm2_smp_stream_fill() : 0;
+}
+
 void uvm2_jack_write(const int16_t *s, int n)
 {
     if (s_on) uvm2_smp_stream_write(s, n);

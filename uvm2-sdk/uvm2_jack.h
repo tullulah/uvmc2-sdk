@@ -29,6 +29,9 @@ extern "C" {
 
 int  uvm2_jack_init(void);                      /* 1 = running, 0 = no jack here */
 int  uvm2_jack_space(void);                     /* samples to write now to stay ahead */
+/* Samples written and not heard yet: what a picture that follows the sound subtracts, so it
+ * shows what is being HEARD and not what was last written (vpy_jukebox.c, JUKEBOX_POS). */
+int  uvm2_jack_queued(void);
 void uvm2_jack_write(const int16_t *s, int n);  /* mono, UVM2_JACK_RATE */
 /* THE SAME RING, TWO CHANNELS. The DAC has been stereo since the first line of this
  * driver -- one 32-bit word is a stereo frame, left in the high half -- and every game

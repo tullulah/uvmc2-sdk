@@ -158,7 +158,10 @@ struct scan_stack {
     int         base[UVM2_SD_FIND_DEPTH];   /* length of `out` at each level */
 };
 _Static_assert(sizeof(struct scan_stack) <= UVM2_SD_FIND_SCRATCH, "UVM2_SD_FIND_SCRATCH too small");
-_Static_assert(sizeof(struct scan_stack) <= UVM2_ROMZIP_MAX, "the scan's stack must fit in the romset buffer");
+/* ROMZIP_CAP, NOT UVM2_ROMZIP_MAX: with the romset in PSRAM (the default) the buffer is the
+ * 2 MB there and UVM2_ROMZIP_MAX only sizes an SRAM one. VPy's C backend sets it to 4 (it has
+ * no romset), and against it this refused every such program for the UVMC2 (2026-11-29). */
+_Static_assert(sizeof(struct scan_stack) <= ROMZIP_CAP, "the scan's stack must fit in the romset buffer");
 
 static int scan(const char *want, char *out, int max, void *scratch)
 {

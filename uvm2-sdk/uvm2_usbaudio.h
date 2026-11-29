@@ -37,6 +37,7 @@ void uvm2_usbaudio_start(uint32_t *ring, uint32_t words);
 void uvm2_usbaudio_poll(void);               /* once a frame: attach, enumerate, detach */
 void uvm2_usbaudio_write_lr(const int16_t *l, const int16_t *r, int n);   /* UVM2_JACK_RATE */
 int  uvm2_usbaudio_space(void);              /* samples to write now to stay ahead */
+int  uvm2_usbaudio_queued(void);             /* written, not played yet */
 int  uvm2_usbaudio_playing(void);            /* 1 while a device takes the sound */
 
 /* THE VOLUME, which the headphones' own buttons move (their HID interface: volume up / down,

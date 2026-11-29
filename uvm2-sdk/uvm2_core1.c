@@ -117,6 +117,15 @@ static void filler_cap_measure(uint32_t pass_us, uint32_t exec_us, uint32_t list
         s_pacer = pacer; s_cur = s_prev = UINT32_MAX; s_n = 0; uvm2_filler_cap = 0;
     }
     if (pacer == 0u || exec_us == 0u || list_cycles == 0u) return;
+    /* A LIST TOO SHORT TO SAY HOW FAST THE BUS RUNS IS NOT A MEASUREMENT. On a PiTrex a frame with
+     * nothing to draw is a list of 144 cycles whose replay is mostly the fixed cost of a pass: the
+     * rate it gave was a fraction of the real one, the cap came out at a few hundred cycles, the
+     * filler did not fit under it -- so the next list was as short, and measured the same. Locked
+     * there, the frames carried no sound samples (they ride in the filler) and a picture that
+     * followed its song never left its first frame, which was black (vrec_player, 2026-11-29:
+     * "commands 14 bus_cycles 144" until there was something to draw). Such a list leaves the cap
+     * as it was; 0, before any real measurement, is the whole period. */
+    if (list_cycles < pacer / 4u) return;
     const uint32_t period_us = (pacer * 2u) / 3u;
     const uint32_t other_us  = pass_us - exec_us;
     const uint32_t fit = other_us < period_us
