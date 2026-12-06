@@ -92,6 +92,10 @@ static volatile uint32_t s_packets, s_under, s_irqs;
 static uint32_t s_t_sec, s_last_p, s_last_u, s_pps, s_ups;   /* per second, for the report */
 
 static int s_err_step;                  /* which request failed, for the report */
+static int s_retries;                   /* enumerations tried again after a failure */
+static uint32_t s_t_fail;
+#define RETRY_MAX   3
+#define RETRY_US    300000u             /* from a failed enumeration to the bus reset */
 
 /* ── the headphones' buttons (their HID interface) and the volume they move ── */
 enum { BTN_VOLUP, BTN_VOLDN, BTN_PLAY, BTN_MUTE, NBTN };
@@ -560,6 +564,7 @@ static void enumerate(void)
     return;
 fail:
     s_state = ST_FAIL;
+    s_t_fail = time_us_32();
 }
 
 /* ════════════════════════════════════════ the interface */
@@ -622,6 +627,20 @@ void uvm2_usbaudio_poll(void)
         if (!sp) { s_state = ST_WAIT; break; }
         if (time_us_32() - s_t_attach >= SETTLE_US) enumerate();
         break;
+    case ST_FAIL:
+        /* A REQUEST WENT UNANSWERED: ONCE WAS FOR GOOD, until the headphones were unplugged.
+         * (VecDOOM on the debug cart, 2026-12-06: FAIL before the device descriptor, with
+         * headphones every other game plays through.) The bus is reset -- the device is back
+         * at address 0 and in its default state, whatever it was left in -- and it is
+         * enumerated again, a few times at most. */
+        if (!sp) { host_up(); s_state = ST_WAIT; s_retries = 0; break; }
+        if (s_retries < RETRY_MAX && time_us_32() - s_t_fail >= RETRY_US) {
+            s_retries++;
+            usb_hw->sie_ctrl = SIE_BASE | USB_SIE_CTRL_RESET_BUS_BITS;   /* clears itself: 50 ms */
+            s_state = ST_ENUM;
+            s_t_attach = time_us_32();          /* SETTLE_US covers the reset and its recovery */
+        }
+        break;
     default:                                    /* playing, or a device it cannot use */
         if (!sp) {
             if (s_state == ST_PLAY) stream_stop();
@@ -668,6 +687,7 @@ const char *uvm2_usbaudio_report(void)
     char *q = put(b, "USB ");
     q = put(q, name[s_state]);
     if (s_state == ST_FAIL) { q = put(q, " AT "); q = num(q, (uint32_t)s_err_step); }
+    if (s_retries) { q = put(q, " RT"); q = num(q, (uint32_t)s_retries); }
     if (s_state >= ST_PLAY) {
         *q++ = ' '; q = hex4(q, s_vid); *q++ = ':'; q = hex4(q, s_pid);
         q = put(q, " UAC"); q = num(q, (uint32_t)s_uac);
