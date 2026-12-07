@@ -50,10 +50,14 @@ typedef struct {
                                * a write costs on this board, and so ran long */
     uint32_t core1_started;   /* 1 = core 1 took the loop (dual-core builds) */
     uint32_t core1_state_before, core1_state_after;   /* the start-up's CORE1_STATE around it */
-    uint32_t late_max;        /* the most bus cycles any write of the last list was behind */
+    uint32_t late_max;        /* the most bus cycles any slipped write of the last list was behind */
     /* Mean CPU cycles from one write's return to the next one's, for a request raised
      * (2 periods * i / UVM2_PITREX_LATCH_STEPS) after the first. */
     uint32_t latch_curve[UVM2_PITREX_LATCH_STEPS];
+    /* Writes of the last list that did not land on the bus cycle the list asked for
+     * (uvm2_bus_pitrex.c, THE CLOCK OF A LIST; counted only with UVM2_PITREX_GRID), and of
+     * every list since start-up. late_max is then the most cycles one was off by. */
+    uint32_t slipped, slipped_total;
 } uvm2_pitrex_bus_t;
 
 extern uvm2_pitrex_bus_t uvm2_pitrex_bus;

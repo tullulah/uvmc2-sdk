@@ -253,40 +253,258 @@ static inline void park_if_asked(void)
 #endif
 }
 
+/* ── THE BOARD'S WRITE, IN PIECES ────────────────────────────────────────────
+ * vectrexwrite (pitrexio-gpio.c) is: everything low, data and address out, LATCH_EN up, wait
+ * for RDY to fall and rise, everything low, R/#W up. The board takes data and address on
+ * LATCH_EN's rising edge. The list's executor needs the same accesses with the moment of
+ * that edge in its own hands, so they are here one by one; the pins and the order are the
+ * library's, without its barrier before each. The data pins are outputs already: the first command of every list goes out
+ * through vectrexwrite, which sets them so if a read came before. */
+#define GPIO_REG(off)   (*(volatile uint32_t *)(BCM_PERI_BASE + 0x200000u + (off)))
+#define GPIO_SET0       GPIO_REG(0x1Cu)
+#define GPIO_CLR0       GPIO_REG(0x28u)
+#define GPIO_LEV0       GPIO_REG(0x34u)
+#define PIN_RW          (1u << 13)
+#define PIN_RDY         (1u << 24)
+#define PIN_LATCH_EN    (1u << 25)
+#define GPIO_ALL        0xFFFFFFFFu
+/* data on GPIO 16-23; the address as vectrexwrite puts it: (0x30 | register) on GPIO 7-12 */
+#define BUS_PINS(reg, data) (((uint32_t)(uint8_t)(data) << 16) | ((0x30u | ((reg) & 0x0Fu)) << 7))
+
+/* ── THE CLOCK OF A LIST ─────────────────────────────────────────────────────
+ * Every access is performed by the board on a cycle of E, so each write's return is a whole
+ * number of periods after the one before, plus however long this code took to see RDY rise.
+ *
+ * The executor takes the moment each write returns as the reference for the next. That
+ * moment is several GPIO accesses after the access itself (the polls of RDY, the two that
+ * release the bus), and a GPIO access is not a fixed cost: MEASURED on a Zero 2 (2026-12-04,
+ * Vexonian running its arcade's start-up test on core 0 while this core drew), 256 reads of
+ * the level register took up to 18 % longer and a single one up to 0.7 of a period of E;
+ * with core 0 doing nothing but walking 8 MB, 68 % and 2.1 periods. A loop in registers on
+ * this core did not change at all: it is the path to the peripheral that waits behind the
+ * other core's memory traffic, not this core's caches. A late return puts the next request
+ * late, past the board's latch point, and that write takes a later cycle: 254 writes returned
+ * more than half a period late in 19 seconds of that screen, none with core 0 idle, and the
+ * picture — the same commands every frame — had strokes out of place for a frame.
+ *
+ * UVM2_PITREX_GRID = 1: the reference is the GRID, not the return. `ref` is where the
+ * previous return belongs; this one is taken to the nearest whole period from it, and only
+ * an eighth of what is left over goes into the grid (the period in CPU cycles is known to
+ * 0.01 %, which is over a period in a long list). A return seen late no longer moves the
+ * requests that follow it. `slipped` counts the writes that did not land on the cycle the
+ * list asked for.
+ *
+ * UVM2_PITREX_EARLY = 1: data and address go out as soon as the previous write is done, so
+ * when the moment comes there are two accesses left (R/#W down, LATCH_EN up) instead of
+ * three.
+ *
+ * BOTH ARE 0 UNTIL A CONSOLE SAYS OTHERWISE. With both 0 this is the executor as it was,
+ * with the board's accesses written out here instead of called (seen on the console to draw
+ * as the library's call did, 2026-12-04). */
+#ifndef UVM2_PITREX_GRID
+#define UVM2_PITREX_GRID 0
+#endif
+#ifndef UVM2_PITREX_EARLY
+#define UVM2_PITREX_EARLY 0
+#endif
+/* HOW LONG BEFORE THE LATCH POINT A DELAYED REQUEST GOES UP, in eighths of a period. 4 is the
+ * middle of the window that takes the cycle wanted: as far from the cycle before as from the
+ * one after. But what moves a request is a slow GPIO access, and that only ever makes it
+ * LATE: with the grid as the reference there is next to nothing on the early side, so more
+ * than 4 gives the late side the room. */
+#ifndef UVM2_PITREX_AIM_EIGHTHS
+#define UVM2_PITREX_AIM_EIGHTHS 4u
+#endif
+/* The same, changeable while a program runs (a tuner on the screen): read once per list. */
+volatile int32_t uvm2_pitrex_aim_eighths = (int32_t)UVM2_PITREX_AIM_EIGHTHS;
+/* UVM2_PITREX_EARLY, changeable while a program runs and read once per list: one image
+ * compares the settings in the same scene and on the same start-up calibration.
+ *   0  three accesses at the moment (everything low, data and address, LATCH_EN)
+ *   1  data and address go out ahead: two at the moment (R/#W down, LATCH_EN)
+ *   2  R/#W goes down ahead as well: LATCH_EN alone at the moment */
+volatile int32_t uvm2_pitrex_early_mode = UVM2_PITREX_EARLY;
+/* What the beam's core read there, when it was none of the three (a measuring aid: a value
+ * that is not 0, 1 or 2 used to leave R/#W up and the list waiting for an access for ever). */
+volatile int32_t uvm2_pitrex_early_mode_odd;
+volatile uint32_t uvm2_pitrex_early_mode_odd_n;
+/* WHICH WRITES SLIP (a measuring aid, read from outside): by VIA register, for the writes
+ * that waited for their moment [0] and for those requested as soon as the one before was
+ * done [1]; and how many writes of each kind there were at all. */
+volatile uint32_t uvm2_pitrex_slip_reg[2][16], uvm2_pitrex_slip_writes[2];
+/* ...and WHILE THE RAMP RUNS OR NOT. Timer 1 ends a ramp, so a write a cycle late only bends
+ * the picture if it changes what the integrators see during one: by register, the writes
+ * that landed inside a ramp (as the list times them: from a T1CH to its count running out),
+ * and the slipped ones inside [1] and outside [0]. */
+volatile uint32_t uvm2_pitrex_ramp_writes[16], uvm2_pitrex_ramp_slips[2][16];
+/* A WRITE THE BOARD DOES TWICE. The board's sequencer is a flip-flop that toggles on every
+ * falling edge of E while LATCH_EN is up (hardware/pitrex/board-docs, r1.net: IC3a, D = #Q):
+ * one cycle driving the bus (RDY low), one not, and then the SAME write again if LATCH_EN is
+ * still up -- the registers were clocked again when RDY rose. This code lowers LATCH_EN once
+ * it has seen RDY rise, which leaves it one period less the polls; a GPIO access held back
+ * that long by the other core's memory traffic and the write lands twice. Twice the same
+ * DAC value is nothing; twice T1CH is a ramp started again, a stroke longer than its list.
+ *   uvm2_pitrex_repeats[reg]   RDY found low again right after the bus was let go
+ *   uvm2_pitrex_latch_drop     1 = LATCH_EN goes down as soon as RDY is seen to FALL (the
+ *                              board finishes the cycle by itself: reset needs LATCH_EN low
+ *                              AND the sequencer idle), a whole period earlier. Read once
+ *                              per list. */
+volatile uint32_t uvm2_pitrex_repeats[16];
+volatile int32_t  uvm2_pitrex_latch_drop = 1;   /* seen on a console 2026-12-07 (MGS): the ghost strokes gone */
+/* A LATE WRITE MADE ON PURPOSE (a measuring aid): with the program stopped nothing slips, and
+ * the picture says what one slip does. One write in `every`, AT RANDOM, among those to a
+ * register of `mask` (bit n = VIA register n) that follow a write to a register of
+ * `prev_mask` (0 = any), is held back: kind 0, its request goes up a period late (the write
+ * lands a cycle late); kind 1, its return is seen 0.7 of a period late (it was on time).
+ * At random and not every n-th: a replayed list has a fixed length, and a fixed step can
+ * fall on the same writes every pass -- a picture bent the same way each time, which the
+ * eye does not see as a tremble (2026-12-07: a register "cleared" that way and was not). */
+volatile uint32_t uvm2_pitrex_inject_mask, uvm2_pitrex_inject_prev_mask, uvm2_pitrex_inject_every,
+                  uvm2_pitrex_inject_kind, uvm2_pitrex_injected;
+/* ...and only the writes whose data, under data_mask, is data_value (0 and 0: any). */
+volatile uint32_t uvm2_pitrex_inject_data_mask, uvm2_pitrex_inject_data_value;
+/* 1 = look for them. The look is one more GPIO access after every write, which is enough to
+ * put the requests that follow at once past the board's latch point (MGS, 2026-12-07: 300
+ * slipped writes a second without it, 1100 with): a measuring mode, not to be left on. */
+volatile int32_t  uvm2_pitrex_repeat_watch;
+#define GRID_TRIM_SHIFT 3      /* an eighth of what the return is off by goes into the grid */
+
+/* Wait until `span` CPU cycles after `from`, where `from` MAY STILL BE AHEAD: a return placed
+ * on the grid can be a fraction of a period later than the moment it was seen. spin_until
+ * compares unsigned, takes a reference in the future for one 4 seconds in the past, and
+ * returns at once: every wait that followed such a return was skipped (console 2026-12-04:
+ * up to 96 writes of a list off their cycle, one by 211 cycles, the picture in pieces). */
+static inline void spin_until_from(uint32_t from, uint32_t span)
+{
+    while ((int32_t)(ccnt() - from) < (int32_t)span) { }
+}
+
 uint32_t uvm2_exec(const uint8_t *cmds, uint32_t count)
 {
     park_if_asked();
+    if (count == 0u) return 0;
     const uint32_t period = cpu_cycles(1);
     const uint32_t write_cycles = uvm2_pitrex_bus.write_cycles;
-    /* May be negative (a latch point earlier than half a period after the return). */
-    const int32_t lead = (int32_t)uvm2_pitrex_bus.latch_point - (int32_t)(period / 2u);
-    uint32_t cycles = 0, stretched = 0;
+    /* May be negative (a latch point earlier than that after the return). */
+    const int32_t latch_drop = uvm2_pitrex_latch_drop, repeat_watch = uvm2_pitrex_repeat_watch;
+    const uint32_t inj_mask = uvm2_pitrex_inject_every ? uvm2_pitrex_inject_mask : 0u;
+    const uint32_t inj_every = uvm2_pitrex_inject_every, inj_kind = uvm2_pitrex_inject_kind;
+    const uint32_t inj_prev = uvm2_pitrex_inject_prev_mask ? uvm2_pitrex_inject_prev_mask : 0xFFFFu;
+    static uint32_t s_inj_rng = 0x2545F491u;
+    const uint32_t inj_dmask = uvm2_pitrex_inject_data_mask & 0xFFu, inj_dval = uvm2_pitrex_inject_data_value & inj_dmask;
+    uint32_t prev_reg = 16u;                            /* (the first command of a list has none) */
+    const int32_t lead = (int32_t)uvm2_pitrex_bus.latch_point
+                       - (int32_t)((period * (uint32_t)uvm2_pitrex_aim_eighths) / 8u);
+    uint32_t cycles = 0, stretched = 0, slipped = 0, late_max = 0, ramp_end = 0;
+    static uint32_t s_t1_low;
+    int32_t early = uvm2_pitrex_early_mode;
+    if (early < 0 || early > 2) { uvm2_pitrex_early_mode_odd = early; uvm2_pitrex_early_mode_odd_n++; early = UVM2_PITREX_EARLY; }
     uint32_t cpsr = irq_off();
 
-    while (count--) {
-        uint32_t v     = (uint32_t)cmds[0] | ((uint32_t)cmds[1] << 8) | ((uint32_t)cmds[2] << 16);
-        uint32_t out   = UVM2_CMD_REG_DATA(v);
-        uint32_t delay = UVM2_CMD_DELAY(v);
-        cmds += 3;
+    /* The first command, whole: it sets the data pins as outputs if a read came before. */
+    uint32_t v     = (uint32_t)cmds[0] | ((uint32_t)cmds[1] << 8) | ((uint32_t)cmds[2] << 16);
+    uint32_t out   = UVM2_CMD_REG_DATA(v);
+    uint32_t delay = UVM2_CMD_DELAY(v);
+    cmds += 3;
+    vectrexwrite(VIA_BASE | (out >> 8), (uint8_t)out);
+    uint32_t ref = ccnt();
+    prev_reg = (out >> 8) & 0xFu;
+#if UVM2_PITREX_GRID
+    const uint32_t q8 = uvm2_cycles_per_e_q8;
+    uint32_t frac = 0;
+#endif
 
-        vectrexwrite(VIA_BASE | (out >> 8), (uint8_t)out);
-
-        /* Cycles until the next write: what the list wants, and never less than a write. */
+    while (--count) {
+        /* Cycles from the previous write to this one: what the list wants, never less than
+         * a write costs. */
         const uint32_t wanted = delay + 1u;
-        if (wanted > write_cycles) {
-            uint32_t t0 = ccnt();
-            int32_t span = (int32_t)cpu_cycles(wanted - write_cycles) + lead;
-            if (span > 0) spin_until(t0, (uint32_t)span);
-            cycles += wanted;
-        } else {
-            cycles += write_cycles;                 /* the next write goes out at once */
-            if (wanted < write_cycles) stretched++;
+        const uint32_t gap = wanted > write_cycles ? wanted : write_cycles;
+        if (wanted < write_cycles) stretched++;
+        cycles += gap;
+
+        v     = (uint32_t)cmds[0] | ((uint32_t)cmds[1] << 8) | ((uint32_t)cmds[2] << 16);
+        out   = UVM2_CMD_REG_DATA(v);
+        delay = UVM2_CMD_DELAY(v);
+        cmds += 3;
+        /* The list was written by the other core, so every line of it is a miss on this one.
+         * Asked for ahead, the miss is over before the command is needed (the same screen:
+         * 254 late returns without this, 95 with it and nothing else changed). */
+        __builtin_prefetch(cmds + 64, 0, 3);
+        __builtin_prefetch(cmds + 128, 0, 3);
+
+        if (early) {
+            GPIO_SET0 = BUS_PINS(out >> 8, out);        /* nothing looks before LATCH_EN */
+            if (early == 2) GPIO_CLR0 = PIN_RW;
         }
+        if (wanted > write_cycles) {
+            const int32_t span = (int32_t)cpu_cycles(wanted - write_cycles) + lead;
+            if (span > 0) spin_until_from(ref, (uint32_t)span);
+        }
+        int inject = 0;
+        if ((inj_mask & (1u << ((out >> 8) & 0xFu))) && ((inj_prev >> prev_reg) & 1u) && (out & inj_dmask) == inj_dval) {
+            s_inj_rng ^= s_inj_rng << 13; s_inj_rng ^= s_inj_rng >> 17; s_inj_rng ^= s_inj_rng << 5;
+            if (s_inj_rng % inj_every == 0u) { inject = 1; uvm2_pitrex_injected++; }
+            if (inject && inj_kind == 0u) { const uint32_t t = ccnt(); spin_until_from(t, period); }
+        }
+        prev_reg = (out >> 8) & 0xFu;
+        if (early == 1) GPIO_CLR0 = PIN_RW;
+        else if (early == 0) {
+            GPIO_CLR0 = GPIO_ALL;                       /* vectrexwrite's own order */
+            GPIO_SET0 = BUS_PINS(out >> 8, out);
+        }
+        GPIO_SET0 = PIN_LATCH_EN;
+        while (GPIO_LEV0 & PIN_RDY) { }                 /* the access starts */
+        if (latch_drop) GPIO_CLR0 = PIN_LATCH_EN;       /* it will not start another */
+        while (!(GPIO_LEV0 & PIN_RDY)) { }              /* and is done */
+        GPIO_CLR0 = GPIO_ALL;
+        GPIO_SET0 = PIN_RW;
+        if (inject && inj_kind == 1u) { const uint32_t t = ccnt(); spin_until_from(t, period * 7u / 10u); }
+        const uint32_t seen = ccnt();
+        if (repeat_watch && !(GPIO_LEV0 & PIN_RDY)) {   /* driving the bus again: the write, twice */
+            uvm2_pitrex_repeats[(out >> 8) & 0xFu]++;
+            while (!(GPIO_LEV0 & PIN_RDY)) { }
+        }
+
+#if UVM2_PITREX_GRID
+        /* where this return belongs: the whole period nearest to where it was seen */
+        const uint32_t step = gap * q8 + frac;
+        uint32_t due = ref + (step >> 8);
+        frac = step & 0xFFu;
+        int32_t off = (int32_t)(seen - due);
+        uint32_t moved = 0;
+        while (off >  (int32_t)(period / 2u)) { due += period; off -= (int32_t)period; moved++; }
+        while (off < -(int32_t)(period / 2u)) { due -= period; off += (int32_t)period; moved++; }
+        {
+            const uint32_t reg = (out >> 8) & 0xFu;
+            const uint32_t in_ramp = (int32_t)(ramp_end - cycles) > 0;
+            if (in_ramp) uvm2_pitrex_ramp_writes[reg]++;
+            if (moved) {
+                slipped++; if (moved > late_max) late_max = moved;
+                uvm2_pitrex_slip_reg[wanted > write_cycles ? 0 : 1][reg]++;
+                uvm2_pitrex_ramp_slips[in_ramp][reg]++;
+            }
+            if (reg == 0x4u) s_t1_low = out & 0xFFu;
+            else if (reg == 0x5u) ramp_end = cycles + (((out & 0xFFu) << 8) | s_t1_low) + 2u;
+        }
+        uvm2_pitrex_slip_writes[wanted > write_cycles ? 0 : 1]++;
+        ref = due + (uint32_t)(off / (1 << GRID_TRIM_SHIFT));
+#else
+        ref = seen;
+#endif
+    }
+    /* the last command's own wait: nothing follows it in this list */
+    {
+        const uint32_t wanted = delay + 1u;
+        const uint32_t gap = wanted > write_cycles ? wanted : write_cycles;
+        if (wanted < write_cycles) stretched++;
+        cycles += gap;
+        if (wanted > write_cycles) spin_until_from(ref, cpu_cycles(wanted - write_cycles));
     }
 
     irq_restore(cpsr);
     uvm2_pitrex_bus.stretched = stretched;
-    uvm2_pitrex_bus.late_max  = 0;      /* nothing is owed any more (see above) */
+    uvm2_pitrex_bus.slipped   = slipped;
+    uvm2_pitrex_bus.slipped_total += slipped;
+    uvm2_pitrex_bus.late_max  = late_max;
     uvm2_pitrex_bus.stage = UVM2_PITREX_STAGE_DRAWING;
 #ifndef UVM2_DUAL_CORE
     /* One core: the controllers are read here, where the cartridges' core 1 reads them. */

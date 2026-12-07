@@ -449,6 +449,28 @@ static void mux_sample(uint8_t channel, uint32_t delay)
  * LIVE knobs, separate per channel, with the long-standing values as defaults: moving the Y
  * one cannot change the brightness, and leaving them alone changes nothing already
  * measured. */
+/* uvm2_draw_reset, the SR dialect: 1 = the zero reference's channel is closed BEFORE the DAC
+ * moves on (see there). On by default where a write can land a cycle late: the PiTrex. */
+#ifndef UVM2_ZERO_CLOSE_FIRST
+#  ifdef UVM2_PITREX
+#    define UVM2_ZERO_CLOSE_FIRST 1
+#  else
+#    define UVM2_ZERO_CLOSE_FIRST 0
+#  endif
+#endif
+volatile int32_t uvm2_zero_close_first = UVM2_ZERO_CLOSE_FIRST;
+/* WHAT THE CAPTURED ORDER LEAVES IN THE REFERENCE, as a DAC value. There the capacitor sits
+ * at the offset and then follows the DAC towards 0xFF (-1) for ZERO_REF_EXPOSED cycles (the
+ * 0xFF's own delay of 3 and the cycle of the write that closes the channel) through the
+ * mux's RC, tau = 2.7 cycles (the note on hold times above): it keeps e^(-4/2.7) = 0.2273
+ * of the way, 233/1024. Every calibration on a card (config/uvm2.cfg, `zero`) was found by
+ * eye against that: with the channel closed first the DAC is given the value itself.
+ * MGS, 2026-12-07: offset 9 -> 1, and the picture back where 9 had it. */
+#define ZERO_REF_KEPT_Q10 233
+static int32_t zero_ref_as_captured(int32_t offset)
+{
+    return (((offset + 1) * ZERO_REF_KEPT_Q10 + 512) >> 10) - 1;
+}
 volatile int32_t uvm2_hold_y_min = (int32_t)UVM2_HOLD_MIN;
 volatile int32_t uvm2_hold_y_max = (int32_t)UVM2_HOLD_MAX;
 volatile int32_t uvm2_hold_z_min = (int32_t)UVM2_HOLD_MIN;
@@ -1093,7 +1115,7 @@ void uvm2_draw_reset(void)
         emit(UVM2_VIA_PORTA, 0x00, 5);
         emit(UVM2_VIA_PORTB, 0xC0, 10);
         emit(UVM2_VIA_PORTB, 0x82, 0);
-        emit(UVM2_VIA_PORTA, (uint8_t)uvm2_zero_offset, 6);
+        emit(UVM2_VIA_PORTA, (uint8_t)(uvm2_zero_close_first ? zero_ref_as_captured(uvm2_zero_offset) : uvm2_zero_offset), 6);
         /* THE `ORA=0xFF` GOES BEFORE CLOSING THE MUX. AND I GOT THIS WRONG.
          *
          * I had it inverted on purpose, reasoning that with the reference channel OPEN that
@@ -1109,8 +1131,22 @@ void uvm2_draw_reset(void)
          *
          * WHAT that 0xFF is for is still unknown. But not knowing what it is for is no
          * reason to do it differently: the measured order draws clean. */
-        emit(UVM2_VIA_PORTA, 0xFF, 3);
-        emit(UVM2_VIA_PORTB, 0x83, 5);
+        /* 2026-12-07, A KNOB AND NOT A CHANGE: uvm2_zero_close_first = 1 closes the channel
+         * first (the same cycles, the other order). On an executor whose every write lands on
+         * its cycle the captured order is the same every time, whatever the capacitor is
+         * caught at; the PiTrex's can land a write a cycle late (hardware/pitrex/board-docs),
+         * and a write made late ON PURPOSE just here trembled the whole picture (MGS): the
+         * 0xFF was 4 or 5 cycles on the open channel, 0.7 of a DAC step in the origin of
+         * every object. With this order the same late writes move nothing (seen on the
+         * console, one write in 300 held back at random), and the DAC is given the value the
+         * captured order left there (zero_ref_as_captured), so a card's calibration stands. */
+        if (uvm2_zero_close_first) {
+            emit(UVM2_VIA_PORTB, 0x83, 3);
+            emit(UVM2_VIA_PORTA, 0xFF, 5);
+        } else {
+            emit(UVM2_VIA_PORTA, 0xFF, 3);
+            emit(UVM2_VIA_PORTB, 0x83, 5);
+        }
         emit(UVM2_VIA_PCR,   0xCE, 8);
         /* The caches, with the LAST thing actually written: the order is now ORA=FF and
          * then ORB=83, so Port B ends at 0x83 and Port A at 0xFF just the same, but the one

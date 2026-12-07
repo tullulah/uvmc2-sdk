@@ -161,7 +161,8 @@ int uvm2_pitrex_report(void)
     LINE("back_to_back     %u   CPU cycles between two writes with no wait\r\n", (unsigned)b->back_to_back);
     LINE("write_cycles     %u   bus cycles one write costs\r\n", (unsigned)b->write_cycles);
     LINE("stretched        %u   commands of the last list that asked for less than that\r\n", (unsigned)b->stretched);
-    LINE("late_max         %u   bus cycles the latest write of the last list was behind\r\n", (unsigned)b->late_max);
+    LINE("late_max         %u   bus cycles the furthest slipped write of the last list was off by\r\n", (unsigned)b->late_max);
+    LINE("slipped          %u   writes of the last list off the cycle asked for (total %u; UVM2_PITREX_GRID only)\r\n", (unsigned)b->slipped, (unsigned)b->slipped_total);
     LINE("latch_found      %u\r\n", (unsigned)b->latch_found);
     LINE("latch_point      %u   CPU cycles after a write returns\r\n", (unsigned)b->latch_point);
     LINE("latch_curve      offset -> cycles to the next write's return (CPU cycles)\r\n");
