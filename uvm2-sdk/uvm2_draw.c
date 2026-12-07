@@ -466,10 +466,61 @@ volatile int32_t uvm2_zero_close_first = UVM2_ZERO_CLOSE_FIRST;
  * of the way, 233/1024. Every calibration on a card (config/uvm2.cfg, `zero`) was found by
  * eye against that: with the channel closed first the DAC is given the value itself.
  * MGS, 2026-12-07: offset 9 -> 1, and the picture back where 9 had it. */
-#define ZERO_REF_KEPT_Q10 233
+/* ...AND THAT FIGURE WAS WRONG: MEASURED, IT IS 0.133. On the console (2026-12-07), with
+ * the calibration program and the menu both built on the fractional reference below: the
+ * text is straight at offset 5 under the 0.2273 conversion, which is a reference of +0.33
+ * of a step; and the same console's text is straight at offset 9 in the captured order
+ * (the calibration program as built in November). So the captured order leaves
+ * (9 + 1) * k - 1 = 0.33, k = 0.133: the 0xFF is on the open channel for longer than the
+ * 4 cycles counted above (2.7 * ln(1/0.133) = 5.4), as it would be if the write that
+ * closes the channel were one of those this board stretches. ONE CONSOLE, ONE VALUE: it
+ * makes a card's `zero` mean the same in a program built before this and in one built
+ * after, on the console it was measured on. */
+#define ZERO_REF_KEPT_Q10 136
 static int32_t zero_ref_as_captured(int32_t offset)
 {
     return (((offset + 1) * ZERO_REF_KEPT_Q10 + 512) >> 10) - 1;
+}
+/* ...AND THAT ROUNDING THREW THE CALIBRATION AWAY (the PiTrex's menu, 2026-12-07). The
+ * conversion squeezes the card's units by 4.4 and the DAC only has whole steps: offsets 5,
+ * 6 and 9 became 0, 1 and 1. On the console the menu's text lines came out tilted, 6 and 9
+ * looked the same, and the calibration program (built before this) showed one thing and
+ * every other program drew another. A whole DAC step of reference is far too coarse.
+ *
+ * THE FRACTION IS PUT BACK THE WAY THE CAPTURED ORDER MADE IT, BUT ONE STEP WIDE. The
+ * capacitor is settled on one DAC value and then follows the NEXT one for a few cycles
+ * before the channel closes: e^(-t/2.7) of the step is left. A write that lands a cycle
+ * late still moves it, but by a fraction of ONE step, where the captured order's 0xFF
+ * moved it by a fraction of (offset + 1) of them.
+ *
+ * The exposure is the value's own delay plus the cycle of the write that follows it, and
+ * a command on this board costs at least two cycles (uvm2_pitrex_bus.write_cycles): 3 is
+ * the shortest. What is left of the step after 3..7 cycles, in 1/1024: */
+#define ZERO_REF_STEPS 5
+static const uint16_t ZERO_REF_LEFT_Q10[ZERO_REF_STEPS] = { 337, 233, 161, 111, 76 };
+#define ZERO_REF_FIRST_EXPOSURE 3
+volatile int32_t uvm2_zero_fraction = 1;      /* 0 = the rounded value, as it was on 2026-12-07 */
+/* The reference for `offset` as: settle on *settle, then (if *cycles) *then for *cycles. */
+static void zero_ref_plan(int32_t offset, int32_t *settle, int32_t *then, int32_t *cycles)
+{
+    const int32_t q10 = (offset + 1) * ZERO_REF_KEPT_Q10 - 1024;      /* the target, in 1/1024 of a step */
+    const int32_t n = q10 >> 10, frac = q10 - n * 1024;               /* n + frac/1024, frac 0..1023 */
+    int32_t best = frac <= 1024 - frac ? frac : 1024 - frac;          /* the whole steps: n, or n + 1 */
+    *settle = frac <= 1024 - frac ? n : n + 1;
+    *then = *settle; *cycles = 0;
+    if (!uvm2_zero_fraction) return;
+    /* one step wide, or two (twice as exposed to a late write, and only chosen where one
+     * step leaves a hole: between 0.34 and 0.66) */
+    for (int32_t wide = 1; wide <= 2; wide++) {
+        for (int i = 0; i < ZERO_REF_STEPS; i++) {
+            const int32_t above = wide * ZERO_REF_LEFT_Q10[i];              /* n + wide, then n */
+            const int32_t below = 1024 - above;                             /* n + 1 - wide, then n + 1 */
+            const int32_t d_above = frac > above ? frac - above : above - frac;
+            const int32_t d_below = frac > below ? frac - below : below - frac;
+            if (d_above < best) { best = d_above; *settle = n + wide;     *then = n;     *cycles = ZERO_REF_FIRST_EXPOSURE + i; }
+            if (d_below < best) { best = d_below; *settle = n + 1 - wide; *then = n + 1; *cycles = ZERO_REF_FIRST_EXPOSURE + i; }
+        }
+    }
 }
 volatile int32_t uvm2_hold_y_min = (int32_t)UVM2_HOLD_MIN;
 volatile int32_t uvm2_hold_y_max = (int32_t)UVM2_HOLD_MAX;
@@ -1115,7 +1166,15 @@ void uvm2_draw_reset(void)
         emit(UVM2_VIA_PORTA, 0x00, 5);
         emit(UVM2_VIA_PORTB, 0xC0, 10);
         emit(UVM2_VIA_PORTB, 0x82, 0);
-        emit(UVM2_VIA_PORTA, (uint8_t)(uvm2_zero_close_first ? zero_ref_as_captured(uvm2_zero_offset) : uvm2_zero_offset), 6);
+        if (uvm2_zero_close_first) {
+            int32_t settle, then, cycles;
+            zero_ref_plan(uvm2_zero_offset, &settle, &then, &cycles);
+            emit(UVM2_VIA_PORTA, (uint8_t)settle, 6);
+            /* (its delay and the cycle of the write that closes the channel: `cycles` exposed) */
+            if (cycles) emit(UVM2_VIA_PORTA, (uint8_t)then, (uint32_t)cycles - 1u);
+        } else {
+            emit(UVM2_VIA_PORTA, (uint8_t)uvm2_zero_offset, 6);
+        }
         /* THE `ORA=0xFF` GOES BEFORE CLOSING THE MUX. AND I GOT THIS WRONG.
          *
          * I had it inverted on purpose, reasoning that with the reference channel OPEN that
@@ -1141,6 +1200,7 @@ void uvm2_draw_reset(void)
          * console, one write in 300 held back at random), and the DAC is given the value the
          * captured order left there (zero_ref_as_captured), so a card's calibration stands. */
         if (uvm2_zero_close_first) {
+            /* (after a fractional reference the wait before closing is that value's own) */
             emit(UVM2_VIA_PORTB, 0x83, 3);
             emit(UVM2_VIA_PORTA, 0xFF, 5);
         } else {

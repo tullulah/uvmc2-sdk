@@ -107,6 +107,11 @@ static void launch_log(const char *path, int open_r, int read_r, unsigned got, i
 #define launch_log(p, o, r, g, k) do { } while (0)
 #endif
 
+/* The image is read and nothing more will be asked of the card: the menu's chance to put
+ * the board as a program expects to find it (the menu with the network: the radio off and
+ * the card back on the controller the programs' own driver uses). */
+__attribute__((weak)) void uvm2_pitrex_before_launch(void) { }
+
 int uvm2_pitrex_launch(const char *path, const char *param1, const char *param2, int button)
 {
     FIL f;
@@ -123,6 +128,7 @@ int uvm2_pitrex_launch(const char *path, const char *param1, const char *param2,
     const int parked = uvm2_pitrex_park_core1();
     launch_log(path, o, r, got, parked);
     if (!parked) return -1;
+    uvm2_pitrex_before_launch();
 
     copy_param(s_settings.parameter1, param1);
     copy_param(s_settings.parameter2, param2);
