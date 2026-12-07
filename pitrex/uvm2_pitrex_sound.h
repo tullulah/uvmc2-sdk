@@ -4,7 +4,8 @@
  * on another core, in memory no game is loaded over. When it has a Bluetooth audio device
  * connected, it takes 16-bit PCM from this ring, at a fixed address, and plays it there.
  *
- *   the game (core 0)   writes samples and moves `w`; says their rate in `hz`
+ *   the game (core 0)   writes samples and moves `w`; says their rate in `hz` and whether
+ *                       they are one channel or two in `channels`
  *   the monitor         sets `magic` and `on`, plays in real time and moves `r`
  *
  * One writer per field. The jack's driver for this board (uvm2_jack_pitrex.c) sends a
@@ -26,7 +27,8 @@ struct uvm2_pitrex_sound {
     volatile uint32_t r;            /* the reader's place */
     volatile uint32_t w;            /* the writer's */
     volatile uint32_t hz;           /* the rate of what is written */
-    uint32_t spare[2];
+    volatile uint32_t channels;     /* 2: left, right, left... in `pcm` (and `r`, `w` still count its entries); 0 or 1: one channel */
+    uint32_t spare[1];
     int16_t  pcm[UVM2_PITREX_SOUND_RING];
 };
 #define UVM2_PITREX_SOUND ((struct uvm2_pitrex_sound *)UVM2_PITREX_SOUND_ADDR)

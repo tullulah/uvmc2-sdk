@@ -62,13 +62,19 @@ static int bt_on(void)
     if (!s_bt_beat_us || beat != s_bt_beat) { s_bt_beat = beat; s_bt_beat_us = now | 1u; return 1; }
     return (uint32_t)(now - s_bt_beat_us) < BT_STALL_US;       /* (what a reset without a power-off leaves says `on` for ever) */
 }
-static uint32_t bt_fill(void) { return UVM2_PITREX_SOUND->w - UVM2_PITREX_SOUND->r; }
-static void bt_write(const int16_t *s, int n)
+/* A Bluetooth device has two sides, so what goes to it always has: left, right, left... (a
+ * game's one channel goes to both). The port counts entries; the jack counts samples. */
+static uint32_t bt_fill(void) { return (UVM2_PITREX_SOUND->w - UVM2_PITREX_SOUND->r) / 2u; }
+static void bt_write(const int16_t *l, const int16_t *r, int n)
 {
     struct uvm2_pitrex_sound *p = UVM2_PITREX_SOUND;
     uint32_t w = p->w;
     p->hz = UVM2_JACK_RATE;
-    for (int i = 0; i < n; i++) p->pcm[w++ & (UVM2_PITREX_SOUND_RING - 1u)] = s[i];
+    p->channels = 2;
+    for (int i = 0; i < n; i++) {
+        p->pcm[w++ & (UVM2_PITREX_SOUND_RING - 1u)] = l[i];
+        p->pcm[w++ & (UVM2_PITREX_SOUND_RING - 1u)] = r[i];
+    }
     p->w = w;
 }
 
@@ -107,14 +113,15 @@ int uvm2_jack_queued(void)
 void uvm2_jack_write(const int16_t *s, int n)
 {
     if (!s_on) return;
-    if (bt_on()) bt_write(s, n);
+    if (bt_on()) bt_write(s, s, n);
     else uvm2_smp_stream_write(s, n);
 }
 
-/* One speaker: the two channels' mean. */
+/* One speaker: the two channels' mean. A Bluetooth device gets both. */
 void uvm2_jack_write_lr(const int16_t *l, const int16_t *r, int n)
 {
     int16_t mono[JACK_CHUNK];
+    if (s_on && bt_on()) { bt_write(l, r, n); return; }
     while (s_on && n > 0) {
         const int take = n < JACK_CHUNK ? n : JACK_CHUNK;
         for (int i = 0; i < take; i++) mono[i] = (int16_t)(((int32_t)l[i] + r[i]) / 2);
