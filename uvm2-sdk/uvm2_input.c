@@ -47,12 +47,65 @@
 
 static int s_analog = 0;
 
+/* PORT B's DIRECTION, CHECKED BEFORE TALKING TO THE PSG. BC1 and BDIR are PB3/PB4: with DDRB
+ * not 0x9F they are inputs, the PSG is never selected and every read is the floating bus,
+ * 0xFF -- "nothing pressed". Measured on MGS (2026-11-09): DDRB read back 0x81, which is
+ * UVM2_PB_IDLE, PORT B's own value: a write to ORB had landed in DDRB (RS1 the only address
+ * bit between them) during the list, and the buttons read 0xFF until the next list's
+ * via_setup. Put back here unless it is 0, which is reset_poll's sign of a VIA in reset and
+ * must stay so. uvm2_ddrb_fixes counts the times: each is a write the bus misplaced. */
+volatile uint32_t uvm2_ddrb_fixes;
+/* DIAGNOSTIC: DDRB read twice in a row -- the first read of a window after the stream, and
+ * again. "first wrong, second 0x9F" accuses the read, "both wrong" the register itself. */
+volatile uint32_t uvm2_ddrb_first_only, uvm2_ddrb_both;
+static void psg_ddrb(void)
+{
+    const uint8_t d0 = uvm2_via_read(UVM2_VIA_DDRB);
+    const uint8_t d = uvm2_via_read(UVM2_VIA_DDRB);
+    if (d0 != 0x9Fu && d0 != 0x00u) { if (d == 0x9Fu) uvm2_ddrb_first_only++; else uvm2_ddrb_both++; }
+    if (d != 0x00u && d != 0x9Fu) {
+        uvm2_via_write(UVM2_VIA_DDRB, 0x9F);
+        uvm2_ddrb_fixes++;
+    }
+}
+
 void uvm2_input_set_analog(int enable) { s_analog = enable; }
 
 static int s_two_sticks = 0;
 void uvm2_input_set_two_sticks(int enable) { s_two_sticks = enable; }
 
+#ifdef UVM2_PITREX
+/* THE BUTTONS, ASKED TWICE WHEN THEY CHANGE (the PiTrex). MGS, 2026-12-07, pad untouched: with
+ * every port read already confirmed (uvm2_bus_pitrex.c), one blank's buttons still came back
+ * 0x0E -- the PSG's register number, which this very sequence had just put on port A. Two
+ * reads agreed on it, so the byte was really there: one of the sequence's WRITES did not do
+ * its work (port A left an output, or the PSG never asked to drive), and which one is not
+ * known. A changed byte is therefore asked for again with the whole sequence, and a third
+ * time if the two differ; a real press is still there the second time.
+ * uvm2_btn_rereads counts the second sequences, uvm2_btn_refuted the changes they denied. */
+volatile uint32_t uvm2_btn_check = 1, uvm2_btn_rereads, uvm2_btn_refuted, uvm2_btn_refuted_last;
+static uint8_t read_buttons_once(void);
 uint8_t uvm2_read_buttons(void)
+{
+    static uint8_t s_last = 0xFF;
+    uint8_t v = read_buttons_once();
+    if (uvm2_btn_check && v != s_last) {
+        const uint8_t w = read_buttons_once();
+        uvm2_btn_rereads++;
+        if (w != v) {
+            const uint8_t x = read_buttons_once();
+            uvm2_btn_refuted++;
+            uvm2_btn_refuted_last = (uint32_t)v << 16 | (uint32_t)w << 8 | x;
+            v = x == v ? v : w;
+        }
+    }
+    s_last = v;
+    return v;
+}
+static uint8_t read_buttons_once(void)
+#else
+uint8_t uvm2_read_buttons(void)
+#endif
 {
     uint8_t raw;
 
@@ -67,6 +120,7 @@ uint8_t uvm2_read_buttons(void)
      *
      * On a single core it worked by accident of ordering. A read cannot depend on who ran
      * before it. */
+    psg_ddrb();
     uvm2_via_write(UVM2_VIA_DDRA, 0xFF);
 
     uvm2_via_write(UVM2_VIA_PORTA, PSG_REG_BUTTONS);
@@ -180,6 +234,43 @@ static int shape(int v)
     return clamp8(v);
 }
 
+#ifdef UVM2_PITREX
+/* AN AXIS THAT JUMPS FOR ONE READ. MGS on a PiTrex, 2026-12-07, pad untouched: "up" or
+ * "right" for a single blank, three times in 40 seconds, and the title's attract cut short.
+ * The port reads themselves are confirmed there (uvm2_bus_pitrex.c, uvm2_via_read) and the
+ * jumps went on, so it is not a byte misread: one of the comparator's seven answers comes
+ * out wrong, and why is NOT known (the settling between the DAC's write and the read, when
+ * the write lands a cycle late, is the suspect).
+ *
+ * So a reading that moved more than the stick's own noise at rest since the last one is
+ * taken again, and a third time if those two disagree: the middle one of the three stands.
+ * A stick really pushed costs one extra read per axis while it moves. AXIS_NOISE is the
+ * widest rest span measured (Y, 31..48 on a debug cartridge, 2026-10-02: 17), no more.
+ * uvm2_axis_rereads counts the second reads, uvm2_axis_jumps the ones the second refuted. */
+#define AXIS_NOISE 17
+volatile uint32_t uvm2_axis_check = 1, uvm2_axis_rereads, uvm2_axis_jumps, uvm2_axis_jump_last;   /* last: channel, the three raw readings */
+static int axis_far(int a, int b) { return a - b > AXIS_NOISE || b - a > AXIS_NOISE; }
+static int read_axis_checked(int channel)
+{
+    static int s_last[4];
+    int v = read_axis_analog(channel);
+    if (uvm2_axis_check && axis_far(v, s_last[channel])) {
+        const int w = read_axis_analog(channel);
+        uvm2_axis_rereads++;
+        if (axis_far(v, w)) {
+            const int x = read_axis_analog(channel);
+            uvm2_axis_jumps++;
+            uvm2_axis_jump_last = (uint32_t)channel << 24 | (uint32_t)(uint8_t)v << 16 | (uint32_t)(uint8_t)w << 8 | (uint8_t)x;
+            /* the middle of v, w, x */
+            v = (v < w) ? (w < x ? w : (v < x ? x : v)) : (v < x ? v : (w < x ? x : w));
+        }
+    }
+    s_last[channel] = v;
+    return v;
+}
+#define read_axis_analog read_axis_checked
+#endif
+
 uint32_t uvm2_read_axes(void)
 {
     int jx = read_axis_analog(0);
@@ -246,6 +337,7 @@ uint8_t uvm2_psg_read(uint32_t reg)
 
     /* Same as uvm2_read_buttons: to put the register number on the bus, port A has to be
      * an OUTPUT. Taking it for granted is betting that whoever ran before left it so. */
+    psg_ddrb();
     uvm2_via_write(UVM2_VIA_DDRA, 0xFF);
     uvm2_via_write(UVM2_VIA_PORTA, reg & 0x0Fu);
     uvm2_via_write(UVM2_VIA_PORTB, PSG_LATCH_ADDR);

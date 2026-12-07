@@ -527,10 +527,35 @@ void uvm2_via_write(uint32_t reg, uint32_t data)
     uvm2_single_cycles += 1u;
 }
 
+/* A READ THAT COMES BACK WRONG, ONCE IN A WHILE. MGS, 2026-12-07, pad untouched: every minute
+ * or so one blank's buttons read 0xF1 or 0x76 pressed (raw 0x0E, 0x89) or a stick direction
+ * came on for one blank -- the title's attract was cut short by them. The board library
+ * samples the data pins after it sees RDY go up, when the board has already stopped driving
+ * them; an access to the GPIO held up there reads what is left on the pins. That is the
+ * suspected cause, not a measured one.
+ *
+ * So a read of a port or of its direction, which costs nothing to repeat, is made twice,
+ * and a third time when the two differ (two of three). uvm2_pitrex_read_differ counts those:
+ * if the phantom presses stop and this counts at their rate, the reads were it.
+ * uvm2_pitrex_read_twice = 0 is the single read again. */
+volatile uint32_t uvm2_pitrex_read_twice = 1, uvm2_pitrex_read_differ, uvm2_pitrex_read_differ_last;
+
 uint8_t uvm2_via_read(uint32_t reg)
 {
     park_if_asked();
-    uint8_t v = vectrexread(VIA_BASE | (reg & 0xFu));
+    reg &= 0xFu;
+    uint8_t v = vectrexread(VIA_BASE | reg);
     uvm2_single_cycles += 1u;
+    if (uvm2_pitrex_read_twice && reg <= UVM2_VIA_DDRA) {
+        const uint8_t w = vectrexread(VIA_BASE | reg);
+        uvm2_single_cycles += 1u;
+        if (w != v) {
+            const uint8_t x = vectrexread(VIA_BASE | reg);
+            uvm2_single_cycles += 1u;
+            uvm2_pitrex_read_differ++;
+            uvm2_pitrex_read_differ_last = reg << 24 | (uint32_t)v << 16 | (uint32_t)w << 8 | x;
+            v = x == v ? v : w;         /* x matches one of them, or nothing is known: the later */
+        }
+    }
     return v;
 }
