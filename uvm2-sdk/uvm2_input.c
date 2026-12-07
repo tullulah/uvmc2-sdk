@@ -85,6 +85,49 @@ void uvm2_input_set_two_sticks(int enable) { s_two_sticks = enable; }
  * uvm2_btn_rereads counts the second sequences, uvm2_btn_refuted the changes they denied. */
 volatile uint32_t uvm2_btn_check = 1, uvm2_btn_rereads, uvm2_btn_refuted, uvm2_btn_refuted_last;
 static uint8_t read_buttons_once(void);
+
+/* A BLUETOOTH CONTROLLER, WHEN THE MENU'S MONITOR HAS ONE CONNECTED (uvm2_pitrex_pad.h): it
+ * plays beside the console's own, as stick 1. Its buttons press the console's four —
+ * square, triangle, cross, circle are 1, 2, 3, 4, and so are L1, L2, R2, R1 — and its left
+ * stick or its d-pad, whichever is away from the centre, is the stick. A game that wants
+ * all of the controller reads the port itself, and sets uvm2_pad_as_console to 0 so that
+ * nothing of it is pressed twice. */
+#include "uvm2_pitrex_pad.h"
+volatile int uvm2_pad_as_console = 1;
+enum { PAD_DEADZONE = 24 };             /* of 127: a resting stick of these controllers sits within a few counts of 0 */
+static int pad_there(void)
+{
+    const struct uvm2_pitrex_pad *p = UVM2_PITREX_PAD;
+    return uvm2_pad_as_console && p->magic == UVM2_PITREX_PAD_MAGIC && p->on == 1;
+}
+static uint8_t pad_buttons(void)        /* active low, as the console's: a 0 where one is held */
+{
+    uint8_t v = 0xFF;
+    if (pad_there()) {
+        const uint32_t b = UVM2_PITREX_PAD->buttons;
+        if (b & (UVM2_PAD_WEST | UVM2_PAD_L1)) v &= (uint8_t)~1u;
+        if (b & (UVM2_PAD_NORTH | UVM2_PAD_L2)) v &= (uint8_t)~2u;
+        if (b & (UVM2_PAD_SOUTH | UVM2_PAD_R2)) v &= (uint8_t)~4u;
+        if (b & (UVM2_PAD_EAST | UVM2_PAD_R1)) v &= (uint8_t)~8u;
+    }
+    return v;
+}
+/* 1 and the stick it holds (the console's sense: right and UP positive), or 0 when it is at rest */
+static int pad_stick(int *x, int *y)
+{
+    if (!pad_there()) return 0;
+    const struct uvm2_pitrex_pad *p = UVM2_PITREX_PAD;
+    const uint32_t b = p->buttons;
+    int px = p->lx, py = -(int)p->ly;
+    if (b & UVM2_PAD_LEFT) px = -127;
+    if (b & UVM2_PAD_RIGHT) px = 127;
+    if (b & UVM2_PAD_UP) py = 127;
+    if (b & UVM2_PAD_DOWN) py = -127;
+    if (px > -PAD_DEADZONE && px < PAD_DEADZONE && py > -PAD_DEADZONE && py < PAD_DEADZONE) return 0;
+    *x = px > 127 ? 127 : px; *y = py > 127 ? 127 : py;
+    return 1;
+}
+
 uint8_t uvm2_read_buttons(void)
 {
     static uint8_t s_last = 0xFF;
@@ -100,7 +143,7 @@ uint8_t uvm2_read_buttons(void)
         }
     }
     s_last = v;
-    return v;
+    return v & pad_buttons();
 }
 static uint8_t read_buttons_once(void)
 #else
@@ -302,6 +345,12 @@ uint32_t uvm2_read_axes(void)
     }
 
     uvm2_via_write(UVM2_VIA_PORTB, UVM2_PB_IDLE);
+#ifdef UVM2_PITREX
+    {   /* the Bluetooth controller's stick, when it is held away from its centre */
+        int px, py;
+        if (pad_stick(&px, &py)) { jx = shape(px); jy = shape(py); }
+    }
+#endif
 
     return ((uint32_t)(uint8_t)(int8_t)jx  << 24)
          | ((uint32_t)(uint8_t)(int8_t)jy  << 16)

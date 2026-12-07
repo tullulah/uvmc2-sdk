@@ -47,6 +47,11 @@ uint32_t uvm2_now_us(void);
 static int s_on;
 
 /* ── the Bluetooth device, through the monitor's ring ── */
+/* HOW FAR AHEAD THE BLUETOOTH DEVICE IS WRITTEN: a tenth of a second, against the speaker's
+ * two frames. A game's frame that comes late leaves the ring empty and a hole is heard (mgs:
+ * one every six seconds with 52 ms ahead, console 2026-12-07); the device is already some
+ * 150 ms behind the picture by its own nature, and the ring holds 8192 samples. */
+#define BT_AHEAD    (UVM2_JACK_RATE / 10u)
 #define BT_STALL_US 500000u              /* the monitor's beat not moving for this long: it is gone */
 static uint32_t s_bt_beat, s_bt_beat_us;
 static int bt_on(void)
@@ -89,8 +94,9 @@ int uvm2_jack_set(int on)
 int uvm2_jack_space(void)
 {
     if (!s_on) return 0;
-    const uint32_t fill = bt_on() ? bt_fill() : uvm2_smp_stream_fill();
-    return fill >= JACK_AHEAD ? 0 : (int)(JACK_AHEAD - fill);
+    const int bt = bt_on();
+    const uint32_t fill = bt ? bt_fill() : uvm2_smp_stream_fill(), ahead = bt ? BT_AHEAD : JACK_AHEAD;
+    return fill >= ahead ? 0 : (int)(ahead - fill);
 }
 
 int uvm2_jack_queued(void)
