@@ -20,10 +20,18 @@
  * the menu, which opens no jack, was clean. The cause was not the samples but the executor,
  * which took the cycles their commands ran long by out of the waits that followed — the ramp
  * finishing (uvm2_bus_pitrex.c). It gives every wait whole now.
+ *
+ * A BLUETOOTH SPEAKER OR HEADPHONES, WHEN THERE ARE ANY (uvm2_pitrex_sound.h). A PiTrex
+ * whose menu has one connected says so at a fixed address, and then the same PCM goes
+ * there, whole (sixteen bits), and the console's speaker is left quiet. Looked at on every
+ * call, so a device that connects or goes away in the middle of a game is followed.
  */
 #include <stdint.h>
 #include "uvm2_jack.h"
 #include "uvm2_smp.h"
+#include "uvm2_pitrex_sound.h"
+
+uint32_t uvm2_now_us(void);
 
 /* HOW FAR AHEAD THE GAME RENDERS. The list a frame builds is replayed during the NEXT frame,
  * and the stream is read while the list is built: what is waiting has to cover the frame
@@ -37,6 +45,27 @@
 #define JACK_CHUNK        64               /* stereo is folded to mono this many at a time */
 
 static int s_on;
+
+/* ── the Bluetooth device, through the monitor's ring ── */
+#define BT_STALL_US 500000u              /* the monitor's beat not moving for this long: it is gone */
+static uint32_t s_bt_beat, s_bt_beat_us;
+static int bt_on(void)
+{
+    struct uvm2_pitrex_sound *p = UVM2_PITREX_SOUND;
+    if (p->magic != UVM2_PITREX_SOUND_MAGIC || !p->on) { s_bt_beat_us = 0; return 0; }
+    const uint32_t now = uvm2_now_us(), beat = p->beat;
+    if (!s_bt_beat_us || beat != s_bt_beat) { s_bt_beat = beat; s_bt_beat_us = now | 1u; return 1; }
+    return (uint32_t)(now - s_bt_beat_us) < BT_STALL_US;       /* (what a reset without a power-off leaves says `on` for ever) */
+}
+static uint32_t bt_fill(void) { return UVM2_PITREX_SOUND->w - UVM2_PITREX_SOUND->r; }
+static void bt_write(const int16_t *s, int n)
+{
+    struct uvm2_pitrex_sound *p = UVM2_PITREX_SOUND;
+    uint32_t w = p->w;
+    p->hz = UVM2_JACK_RATE;
+    for (int i = 0; i < n; i++) p->pcm[w++ & (UVM2_PITREX_SOUND_RING - 1u)] = s[i];
+    p->w = w;
+}
 
 int uvm2_jack_init(void)
 {
@@ -60,18 +89,20 @@ int uvm2_jack_set(int on)
 int uvm2_jack_space(void)
 {
     if (!s_on) return 0;
-    const uint32_t fill = uvm2_smp_stream_fill();
+    const uint32_t fill = bt_on() ? bt_fill() : uvm2_smp_stream_fill();
     return fill >= JACK_AHEAD ? 0 : (int)(JACK_AHEAD - fill);
 }
 
 int uvm2_jack_queued(void)
 {
-    return s_on ? (int)uvm2_smp_stream_fill() : 0;
+    return !s_on ? 0 : bt_on() ? (int)bt_fill() : (int)uvm2_smp_stream_fill();
 }
 
 void uvm2_jack_write(const int16_t *s, int n)
 {
-    if (s_on) uvm2_smp_stream_write(s, n);
+    if (!s_on) return;
+    if (bt_on()) bt_write(s, n);
+    else uvm2_smp_stream_write(s, n);
 }
 
 /* One speaker: the two channels' mean. */
@@ -81,7 +112,7 @@ void uvm2_jack_write_lr(const int16_t *l, const int16_t *r, int n)
     while (s_on && n > 0) {
         const int take = n < JACK_CHUNK ? n : JACK_CHUNK;
         for (int i = 0; i < take; i++) mono[i] = (int16_t)(((int32_t)l[i] + r[i]) / 2);
-        uvm2_smp_stream_write(mono, take);
+        uvm2_jack_write(mono, take);
         l += take; r += take; n -= take;
     }
 }
