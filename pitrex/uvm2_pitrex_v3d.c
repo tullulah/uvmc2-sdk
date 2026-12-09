@@ -38,7 +38,7 @@ enum {
 #define TILES_Y ( ( UVM2_V3D_MAX_H + 63 ) / 64 )
 #define TILE_ALLOC_BYTES ( 512u * 1024u )
 #define TILE_OVERFLOW_BYTES ( 512u * 1024u )
-#define VERT_WORDS 6	/* packed x y (12.4), z, 1/w, and the shader's three varyings */
+#define VERT_WORDS UVM2_V3D_VERT_WORDS	/* packed x y (12.4), z, 1/w, and the shader's three varyings */
 #define BIN_CL_BYTES ( 256u + 14u * ( UVM2_V3D_MAX_TRIS * 3u / 65535u + 2u ) )
 #define RENDER_CL_BYTES ( 64u + 16u * TILES_X * TILES_Y )
 
@@ -122,23 +122,24 @@ static uint8_t *put16( uint8_t *p, uint32_t v ) { p = put8( p, v ); return put8(
 static uint8_t *put32( uint8_t *p, uint32_t v ) { p = put16( p, v ); return put16( p, v >> 16 ); }
 
 /* The fragment shader: LdB-ECM's (github.com/LdB-ECM/Raspberry-Pi, GLES2_Rotate/rpi-GLES.c,
- * which draws frame after frame on bare metal) with two changes: the fragment's Z (register
- * file B 15) written to the depth buffer after its scoreboard wait, and to the colour buffer
- * in place of its colour -- the 24-bit depth is what we read back.
- * Its three varyings are read and thrown away. Our first shader, without them and without
+ * which draws frame after frame on bare metal), changed to write the fragment's Z (register
+ * file B 15) to the depth buffer after its scoreboard wait, and to the colour buffer the
+ * same Z in the low 24 bits with varying 0 (the triangle's tag / 255) packed into the top
+ * byte by the multiplier's 8d pack -- depth and "which object" in one word.
+ * Varyings 1 and 2 are read and thrown away. Our first shader, without varyings and without
  * the explicit wait, drew one or two frames after power-on and then hung every QPU on its
  * first tile-buffer write until the power went: bisected from LdB's lists to ours a step at
  * a time, it was the shader alone (2026-12-09). Which of the two it needs is not known yet.
- * Words low then high. */
+ * Words low then high; the new ones built field by field from LdB's (AG100 section 3). */
 static const uint32_t k_fs[ 20 ] = {
 	0x958e0dbfu, 0xd1724823u,	/* mov r0, vary; mov r3.8d, 1.0 */
 	0x818e7176u, 0x40024821u,	/* fadd r0, r0, r5; mov r1, vary; sbwait */
 	0x159CFFC0u, 0x10020B27u,	/* or tlb_z, rb15, rb15 */
 	0x818e7376u, 0x10024862u,	/* fadd r1, r1, r5; mov r2, vary */
-	0x819e7540u, 0x114248a3u,	/* fadd r2, r2, r5; mov r3.8a, r0 */
-	0x809e7009u, 0x115049e3u,	/* nop; mov r3.8b, r1 */
-	0x809e7012u, 0x116049e3u,	/* nop; mov r3.8c, r2 */
-	0x159CFFC0u, 0x30020ba7u,	/* or tlbc, rb15, rb15; nop; thrend */
+	0x019e7540u, 0x100208A7u,	/* fadd r2, r2, r5; nop */
+	0x159CFFC0u, 0x100208E7u,	/* or r3, rb15, rb15; nop */
+	0x809e7000u, 0x117049e3u,	/* nop; mov r3.8d, r0 */
+	0x159e76c0u, 0x30020ba7u,	/* mov tlbc, r3; nop; thrend */
 	0x009e7000u, 0x100009e7u,	/* nop */
 	0x009e7000u, 0x500009e7u,	/* nop; sbdone */
 };
@@ -341,6 +342,37 @@ const uint32_t *uvm2_v3d_frame( int w, int h, const uvm2_v3d_vert *v, int nv,
 {
 	if ( !s_ok )
 		return 0;
+	if ( nv > UVM2_V3D_MAX_VERTS || nt > UVM2_V3D_MAX_TRIS || nv < 0 || nt < 0 )
+	{
+		snprintf( s_report, sizeof s_report, "v3d: %d vertices, %d triangles do not fit", nv, nt );
+		return 0;
+	}
+	const uint32_t t0 = uvm2_now_us();
+	uint32_t *pv = s_mem.verts;
+	for ( int i = 0; i < nv; i++, pv += VERT_WORDS )
+		uvm2_v3d_pack( pv, v[ i ].x, v[ i ].y, v[ i ].z, (float)( v[ i ].tag & 255u ) * ( 1.0f / 255.0f ) );
+	memcpy( s_mem.idx, idx, (size_t)nt * 3u * sizeof( uint16_t ) );
+	const uint32_t t_conv = uvm2_now_us() - t0;
+	const uint32_t *out = uvm2_v3d_frame_packed( w, h, nv, nt );
+	s_times.build_us += t_conv;
+	return out;
+}
+
+uint32_t *uvm2_v3d_vertex_memory( int *max_verts )
+{
+	if ( max_verts ) *max_verts = UVM2_V3D_MAX_VERTS;
+	return s_mem.verts;
+}
+uint16_t *uvm2_v3d_index_memory( int *max_tris )
+{
+	if ( max_tris ) *max_tris = UVM2_V3D_MAX_TRIS;
+	return s_mem.idx;
+}
+
+const uint32_t *uvm2_v3d_frame_packed( int w, int h, int nv, int nt )
+{
+	if ( !s_ok )
+		return 0;
 	if ( w <= 0 || h <= 0 || w > UVM2_V3D_MAX_W || h > UVM2_V3D_MAX_H || nv > UVM2_V3D_MAX_VERTS ||
 		nt > UVM2_V3D_MAX_TRIS || nv < 0 || nt < 0 )
 	{
@@ -350,20 +382,6 @@ const uint32_t *uvm2_v3d_frame( int w, int h, const uvm2_v3d_vert *v, int nv,
 	const uint32_t t0 = uvm2_now_us();
 	const int tx = ( w + 63 ) / 64, ty = ( h + 63 ) / 64;
 	s_stride = w;
-
-	/* vertices: x, y as 12.4 fixed point (the viewport offset is 0, so these are pixels), z,
-	 * 1/w, and the three varyings the shader reads (z again: never used) */
-	uint32_t *pv = s_mem.verts;
-	for ( int i = 0; i < nv; i++, pv += VERT_WORDS )
-	{
-		const int32_t x = (int32_t)( v[ i ].x * 16.0f ), y = (int32_t)( v[ i ].y * 16.0f );
-		float z = v[ i ].z, one = 1.0f;
-		pv[ 0 ] = ( (uint32_t)y << 16 ) | ( (uint32_t)x & 0xFFFFu );
-		memcpy( &pv[ 1 ], &z, 4 );
-		memcpy( &pv[ 2 ], &one, 4 );
-		pv[ 3 ] = pv[ 4 ] = pv[ 5 ] = pv[ 1 ];
-	}
-	memcpy( s_mem.idx, idx, (size_t)nt * 3u * sizeof( uint16_t ) );
 
 	/* the binning list */
 	uint8_t *b = s_mem.bin_cl;
