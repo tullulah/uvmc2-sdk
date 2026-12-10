@@ -288,6 +288,14 @@ int  vpy3d_get_chaining(void);
  * Returns 0 and leaves `m` alone if the magic or the version is wrong, or if
  * the pools are full; vpy3d_error() says which. */
 int vpy3d_load_mesh(vpy_mesh *m, const unsigned char *data);
+/* How the meshes built or loaded from now on are wound, when the game KNOWS it:
+ * 1 anticlockwise seen from outside, -1 clockwise (a PS1 model: the GPU culls by
+ * the screen's winding, so a disc's models are wound one way, all of them), 0 the
+ * default -- each face's side guessed by the centroid, which rescues a stray face
+ * on a solid but gets a plate or a concave piece wrong: a ceiling over a floor
+ * came out facing up, and seen from above it hid the floor (MGS, 2026-10-27). */
+void vpy3d_set_winding(int w);
+
 
 /* SCENERY: a version-2 .vmesh may also carry LINES (polylines that are not the
  * edge of any face: a floor's markings, a wall seen edge-on, the outline of a
@@ -427,6 +435,58 @@ void vpy3d_occl_line(int32_t ax, int32_t ay, int32_t az,
                      int32_t bx, int32_t by, int32_t bz, int br);
 /* The same in camera space, as vpy3d_line_cam is to vpy3d_line_world. */
 void vpy3d_occl_line_cam(const int32_t *a, const int32_t *b, int br);
+
+/* ---- the depth buffer: meshes that hide each other, all of them -------------
+ * The occluder above is a budget of convex boxes; a figure made of forty parts
+ * (an arm across the torso, the skirt over the thighs) needs every one of its
+ * faces to hide, and the table is full long before that. So, as the Virtua
+ * Fighter port did it (m1_dl.c, M1_DL_ZTEST, 2026-10-14 — moved here so it is
+ * not written a second time): every front face of every mesh goes into a small
+ * buffer of 1/z, nearest kept, and every stroke keeps only the stretches that
+ * are not behind something, tested against the FARTHEST of the 3x3 cells round
+ * each sample so an outline, with background on one side, always stays.
+ *
+ * Two passes over the same meshes and transforms, in any order:
+ *
+ *   vpy3d_zbuf_clear();
+ *   vpy3d_set_zbuf(VPY3D_Z_FILL);  for each mesh: vpy3d_draw_mesh(...);  -- nothing drawn
+ *   vpy3d_set_zbuf(VPY3D_Z_TEST);  for each mesh: vpy3d_draw_mesh(...);  -- drawn, cut
+ *   vpy3d_set_zbuf(VPY3D_Z_OFF);
+ *
+ * Compiled only with VPY3D_ZBUF_W/H (cells across and down the clip window;
+ * the buffer is W*H*2 bytes) — without them the calls do nothing.
+ * VPY3D_ZBUF_ATTR places it (a cartridge whose RAM is behind a cache wants it in
+ * SRAM: random reads and writes through the PSRAM's XIP cost VF ~20 ms a frame).
+ * Under Z_TEST a mesh's scenery occluders are not added (the buffer is the
+ * occluder) and its scenery lines are cut like its edges. */
+#define VPY3D_Z_OFF  0
+#define VPY3D_Z_FILL 1
+#define VPY3D_Z_TEST 2
+void vpy3d_zbuf_clear(void);
+/* how full the depth fill's placing cache got this frame (vertices, faces, meshes) */
+void vpy3d_xcache_fill(int *v, int *f, int *n);
+void vpy3d_set_zbuf(int mode);
+/* Under Z_TEST, draw a stroke only where the depth JUMPS across it: the farthest of the cells
+ * round it behind it by more than this fraction of its
+ * depth (Q16; 0, the default, draws whatever is not hidden). What it leaves out are the lines
+ * between surfaces at one depth: the seams where a model's rigid parts run into each other (a
+ * PS1 character's knee, where the shin comes out in front of the thigh it overlaps), and
+ * creases. What stays is the outline against what is behind -- the background, or a limb
+ * across the body. Set it around the meshes it is for, back to 0 after (MGS's characters). */
+void vpy3d_set_zjump(int32_t q16);
+/* The surfaces filled from now on are TAGGED (1) or not (0, the default): a bit kept in the
+ * depth buffer's lowest. Under vpy3d_set_zjump a stroke with an untagged cell beside it --
+ * background, or another thing's surface -- is on its model's outline and stays, whatever the
+ * depths say; only between tagged surfaces does it take a depth jump. Tag a character's
+ * meshes when filling, and its outline comes out whole instead of in pieces where the depth
+ * test flickers along it. */
+void vpy3d_set_ztag(int on);
+
+/* Every stroke vpy3d finishes -- projected, clipped, cut -- handed to `sink` in deflection
+ * units instead of going into libvpy's buffer; 0 puts them back there. For a game that works
+ * on a model's strokes as a whole before they are drawn: MGS joins a character's into longer
+ * ones (gallery/figure_lines.c). */
+void vpy3d_set_line_sink(void (*sink)(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br));
 
 /* MESHES THROUGH THE OCCLUDER, opt-in. With it on, every stroke
  * vpy3d_draw_mesh emits is cut by the occluders added so far, exactly as
@@ -582,6 +642,10 @@ typedef struct {
     uint32_t occl_refused; /* occluders not taken: corner behind near, degenerate,
                               n out of 3..8, a mesh of more than 8 vertices */
     uint32_t occl_full;    /* occluders not taken because the table was full */
+    /* The depth buffer (vpy3d_set_zbuf), per frame like the occluder's: z_cut is
+     * the proof it ran, as occl_cut is. */
+    uint32_t z_cut;        /* strokes that lost some part to a nearer surface */
+    uint32_t z_hidden;     /* strokes hidden whole */
 } vpy3d_stats_t;
 const vpy3d_stats_t *vpy3d_stats(void);
 void vpy3d_reset_counts(void);   /* zero the per-frame counters, keep the marks */

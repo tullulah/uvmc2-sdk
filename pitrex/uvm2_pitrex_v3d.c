@@ -42,7 +42,7 @@ enum {
 #define BIN_CL_BYTES ( 256u + 14u * ( UVM2_V3D_MAX_TRIS * 3u / 65535u + 2u ) )
 #define RENDER_CL_BYTES ( 64u + 16u * TILES_X * TILES_Y )
 
-static struct {
+typedef struct {
 	/* tile state first, rounded to 4 KB, and the tile allocation after it on a 4 KB boundary:
 	 * the layout the Linux driver gives the binner (vc4_validate.c) */
 	uint8_t tile_state[ ( 48u * TILES_X * TILES_Y + 4095u ) / 4096u * 4096u ];
@@ -56,7 +56,16 @@ static struct {
 	uint8_t shader_rec[ LINE ];	/* 16 bytes used */
 	uint32_t fs[ LINE / 2 ];		/* 32 words */
 	uint32_t uniforms[ LINE / 4 ];	/* none read; an address for the record */
-} s_mem __attribute__(( aligned( 4096 ) ));
+} v3d_mem;
+#ifdef UVM2_V3D_MEM_ADDR
+/* UVM2_V3D_MEM_ADDR: the block at an address the program owns (4 KB aligned, below 256 MB), not
+ * in its image: a program whose memory below some line is spoken for (MGS: its heap must end
+ * below 16 MB) puts the unit's ~3 MB past it. uvm2_v3d_init clears it. */
+_Static_assert( ( UVM2_V3D_MEM_ADDR & 4095u ) == 0, "UVM2_V3D_MEM_ADDR must be 4 KB aligned" );
+#define s_mem ( *(v3d_mem *)(uintptr_t)( UVM2_V3D_MEM_ADDR ) )
+#else
+static v3d_mem s_mem __attribute__(( aligned( 4096 ) ));
+#endif
 
 static int s_ok;
 static int s_stride;
@@ -274,6 +283,9 @@ uint32_t uvm2_v3d_reset_note( void ) { return s_reset_note | ( PM_GRAFX & 0xFFFF
 int uvm2_v3d_init( void )
 {
 	s_ok = 0;
+#ifdef UVM2_V3D_MEM_ADDR
+	memset( &s_mem, 0, sizeof s_mem );	/* (not .bss: nobody cleared it) */
+#endif
 	/* The unit keeps its state across programs (the reset button restarts the ARM's
 	 * program, not the Pi): its control lists are reset here; QPUs an earlier program hung
 	 * stay hung until the console's power goes (see power_cycle). */

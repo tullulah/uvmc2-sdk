@@ -41,6 +41,8 @@ static uint8_t ES[VPY3D_MESH_MAXE];             /* 1 = silhouette, 0 = interior 
 /* the runs of one mesh, as vertex pairs, before they are put in an order */
 static uint16_t RA[VPY3D_MESH_MAXE], RB[VPY3D_MESH_MAXE];
 static uint8_t  RU[VPY3D_MESH_MAXE];            /* already emitted */
+/* the runs meeting at each vertex, by run (end 2i is RA[i]'s, 2i + 1 RB[i]'s), lowest run first */
+static int16_t  RH[VPY3D_MESH_MAXV], RN[2 * VPY3D_MESH_MAXE];
 static int      s_chain = 1;                 /* follow connectivity when emitting */
 static int      s_wire;                      /* draw hidden edges too: see the header */
 static int      s_mesh_occl;                 /* meshes go through the occluder: see the header */
@@ -351,13 +353,24 @@ static int outcode(int64_t x, int64_t y)
     return (x < -s_clip_x) | ((x > s_clip_x) << 1) | ((y < -s_clip_y) << 2) | ((y > s_clip_y) << 3);
 }
 
+/* Where a finished stroke goes: libvpy's buffer, or the game's (vpy3d_set_line_sink). */
+static void (*s_sink)(int32_t, int32_t, int32_t, int32_t, int);
+void vpy3d_set_line_sink(void (*sink)(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)) { s_sink = sink; }
+
+/* VPY3D_FAST: where a build puts the per-stroke and per-cell code, when it runs from slow
+ * memory (MGS's cartridge: internal SRAM, its code otherwise in the PSRAM behind a cache the
+ * whole game shares) */
+#ifndef VPY3D_FAST
+#define VPY3D_FAST
+#endif
 /* Cohen-Sutherland against the visible square, then into libvpy's buffer. */
-static void line_screen(int64_t x0, int64_t y0, int64_t x1, int64_t y1, int br)
+VPY3D_FAST static void line_screen(int64_t x0, int64_t y0, int64_t x1, int64_t y1, int br)
 {
     int c0 = outcode(x0, y0), c1 = outcode(x1, y1);
     for (int guard = 0; guard < 8; guard++) {
         if (!(c0 | c1)) {
-            vpy_draw_line_dev((int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1, br);
+            if (s_sink) s_sink((int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1, br);
+            else vpy_draw_line_dev((int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1, br);
             s_stats.strokes++;
             return;
         }
@@ -511,6 +524,11 @@ int vpy3d_mesh_seam(vpy_mesh *m, int e, int a, int b, int on)
  * because a dent changes all three: a flat face folds into a crease, and two
  * edges that were one straight line stop being one — merging them into a single
  * stroke would then draw a line that is not there. */
+/* vpy3d_set_winding: 0 = guess each face's side by the centroid, 1 = anticlockwise
+ * from outside, -1 = clockwise from outside, both taken as they are */
+static int s_winding;
+void vpy3d_set_winding(int w) { s_winding = w > 0 ? 1 : (w < 0 ? -1 : 0); }
+
 static void mesh_geometry(vpy_mesh *m)
 {
     /* --- face normals, by Newell's method ---------------------------------
@@ -541,6 +559,12 @@ static void mesh_geometry(vpy_mesh *m)
         gx /= n; gy /= n; gz /= n;
         int32_t u[3];
         if (!norm_q14(nx, ny, nz, u)) { u[0] = 0; u[1] = 0; u[2] = VPY3D_ONE; }
+        /* A winding the game vouches for (vpy3d_set_winding) is taken as it is */
+        if (s_winding) {
+            if (s_winding < 0) { u[0] = -u[0]; u[1] = -u[1]; u[2] = -u[2]; }
+            PN[fi][0] = (int16_t)u[0]; PN[fi][1] = (int16_t)u[1]; PN[fi][2] = (int16_t)u[2];
+            continue;
+        }
         /* A normal pointing back at the middle of the mesh is inside-out. This
          * rescues a face wound the wrong way; it cannot rescue one whose plane
          * runs through the centroid, so winding still matters. */
@@ -732,6 +756,554 @@ void vpy3d_world_to_model(const vpy_xf *place, int32_t wx, int32_t wy, int32_t w
     *mz = (int32_t)((place->m[2] * r[0] + place->m[5] * r[1] + place->m[8] * r[2]) >> 14);
 }
 
+/* ── the depth buffer (vpy3d.h: vpy3d_set_zbuf) ─────────────────────────────
+ * The knobs are the Virtua Fighter port's (m1_dl.c), where they were set on its
+ * attract mode; its cell was 3 pixels of a 496-pixel picture, so they are given
+ * here in CELLS and carry over whatever the window is in deflection units.
+ *   VPY3D_ZTOL_Q16  a sample is in front if its 1/z is within this fraction of the
+ *                   farthest round it (VF: 0.5%; at 2% a thigh's top ring showed
+ *                   through the shorts)
+ *   VPY3D_ZGAP_Q8   hidden stretches up to this many cells are bridged, so an
+ *                   outline grazing another part stays whole (VF: 3 px = 1 cell)
+ *   VPY3D_ZMIN_Q8   visible pieces shorter than this are dropped, whole strokes
+ *                   too (VF: 2 px = 2/3 of a cell: a finger, an eye's corner) */
+/* VPY3D_PROF_NOW(): a microsecond clock a build may give (MGS's cartridge: TIMER0), and then
+ * vpy3d_prof_us adds up where draw_surface's time goes: [0] placing the vertices and judging
+ * the faces, [1] the depth fill, [2] choosing and chaining the strokes, [3] the strokes
+ * through the depth buffer. Read over SWD; nothing reads it in the build */
+#ifdef VPY3D_PROF_NOW
+volatile uint32_t vpy3d_prof_us[4];
+#define PROF_T(v) uint32_t v = VPY3D_PROF_NOW()
+#define PROF_ADD(i, v) (vpy3d_prof_us[i] += VPY3D_PROF_NOW() - (v))
+#else
+#define PROF_T(v) (void)0
+#define PROF_ADD(i, v) (void)0
+#endif
+static int s_zmode;
+static int32_t s_zjump;                 /* vpy3d_set_zjump: 0 = every visible stroke */
+static unsigned s_ztag;                 /* vpy3d_set_ztag: the bit FILL writes with a surface */
+#if defined(VPY3D_ZBUF_W) && defined(VPY3D_ZBUF_H)
+#ifndef VPY3D_ZBUF_ATTR
+#define VPY3D_ZBUF_ATTR
+#endif
+#ifndef VPY3D_ZTOL_Q16
+#define VPY3D_ZTOL_Q16 328             /* 0.5% */
+#endif
+#ifndef VPY3D_ZGAP_Q8
+#define VPY3D_ZGAP_Q8 256              /* 1 cell */
+#endif
+#ifndef VPY3D_ZMIN_Q8
+#define VPY3D_ZMIN_Q8 171              /* 2/3 of a cell */
+#endif
+#define ZW VPY3D_ZBUF_W
+#define ZH VPY3D_ZBUF_H
+/* 1/z in 16 bits: the near plane is the top of the range, so nothing drawn
+ * saturates, and a step is 1/(65535 * near / z) of the depth -- at fifty times
+ * the near distance still a tenth of ZTOL */
+#ifdef VPY3D_ZBUF_ADDR
+/* VPY3D_ZBUF_ADDR: the buffer at an address the build owns, outside every section -- SRAM a
+ * PSRAM image's linker script does not hand out (MGS on the UVMC2: the gap between its loader
+ * and the program's window). Read and written at random every frame, it must not be behind the
+ * XIP cache: there it cost MGS ~31 ms a frame (2026-11-09). The build checks nothing overlaps. */
+#define s_zb (*(uint16_t (*)[ZH][ZW])(uintptr_t)(VPY3D_ZBUF_ADDR))
+#else
+static uint16_t s_zb[ZH][ZW] VPY3D_ZBUF_ATTR;
+#endif
+#ifdef VPY3D_ZBUF_V3D
+static int s_gnv, s_gnt;                /* the GPU's vertices and triangles this fill (VPY3D_ZBUF_V3D, below) */
+static void gpu_flush(void);
+/* WHAT THE TEST READS. The unit's buffer as it is (s_gzb), when it filled every face of the round:
+ * folding it into s_zb first cost 884 us a frame for the unit's 418 (MGS's cell, 2026-12-10).
+ * s_zb only when the ARM filled faces too; and it is cleared only then (s_zb_stale). */
+static const uint32_t *s_gzb;
+static int s_gstride, s_zb_stale, s_arm_used;
+#endif
+#ifdef VPY3D_ZBUF_V3D
+/* a cell of the unit's buffer as s_zb holds one: 1/z in 16 bits, bit 0 the tag; 0 nothing */
+static inline unsigned gz(uint32_t w)
+{
+    return (w >> 24) ? ((((0xFFFFFFu - (w & 0xFFFFFFu)) >> 8) & ~1u) | ((w >> 24) == 2u)) : 0u;
+}
+#define ZB(Y, X) (s_gzb ? gz(s_gzb[(Y) * s_gstride + (X)]) : (unsigned)s_zb[Y][X])
+#else
+#define ZB(Y, X) ((unsigned)s_zb[Y][X])
+#endif
+
+/* THE FILL'S PLACING, KEPT FOR THE DRAW. A depth-buffered frame places every mesh twice, once
+ * to fill the buffer and once to draw against it, with the same matrix: the vertices in camera
+ * space and which faces look at us are written here by the fill and read back by the draw when
+ * the mesh and its matrix are the same (MGS: 7 ms a frame placing, half of it again, on the
+ * debug cart, 2026-11-01). A frame that outgrows it places the rest twice, as before. */
+#ifndef VPY3D_XCACHE_V
+#define VPY3D_XCACHE_V 8192
+#endif
+#ifndef VPY3D_XCACHE_F
+#define VPY3D_XCACHE_F 8192
+#endif
+#define XC_N 192
+#ifdef VPY3D_XCACHE_ADDR
+/* VPY3D_XCACHE_ADDR: the placed vertices at an address the build owns, as VPY3D_ZBUF_ADDR, for a
+ * PSRAM image (MGS on the UVMC2): written by the fill and read back by the draw, every frame */
+#define s_xc_tc (*(int32_t (*)[VPY3D_XCACHE_V][3])(uintptr_t)(VPY3D_XCACHE_ADDR))
+#else
+static int32_t s_xc_tc[VPY3D_XCACHE_V][3];
+#endif
+static uint8_t s_xc_fv[VPY3D_XCACHE_F];
+static struct { const vpy_mesh *m; vpy_xf mv; int v, f; } s_xc[XC_N];
+static int s_xc_n, s_xc_v, s_xc_f, s_xc_next;
+/* how full the fill's cache is (vertices, faces, meshes): to size VPY3D_XCACHE_V/F to a game */
+void vpy3d_xcache_fill(int *v, int *f, int *n) { *v = s_xc_v; *f = s_xc_f; *n = s_xc_n; }
+/* VPY3D_ZCLEAR_SWEEP (a measuring build): vpy3d_zclear_mode 1 clears from the last word down
+ * instead of with memset. A Cortex-A53 that sees whole cache lines written in ascending order
+ * stops allocating them and sends them straight to memory; the fill then reads them back. On a
+ * PiTrex that traffic is what delays the other core's bus writes (MGS, 2026-12-07). */
+#ifdef VPY3D_ZCLEAR_SWEEP
+int vpy3d_zclear_mode, vpy3d_zclear_bytes;
+__attribute__((noinline, optimize("no-tree-loop-distribute-patterns")))
+static void z_clear_down(void)
+{
+    volatile uint16_t *p = &s_zb[0][0] + ZH * ZW;
+    while (p != &s_zb[0][0]) *--p = 0;
+}
+#endif
+void vpy3d_zbuf_clear(void)
+{
+#ifdef VPY3D_ZCLEAR_SWEEP
+    /* mode 2: not cleared at all (what the fill and the test cost by themselves; the picture
+     * is wrong); mode 3: only the first vpy3d_zclear_bytes of it, with memset */
+    if (vpy3d_zclear_mode == 1) z_clear_down();
+    else if (vpy3d_zclear_mode == 2) { }
+    else if (vpy3d_zclear_mode == 3) memset(s_zb, 0, (size_t)vpy3d_zclear_bytes);
+    else
+#endif
+#ifdef VPY3D_ZBUF_V3D
+    { s_zb_stale = 1; s_arm_used = 0; s_gzb = 0; } /* cleared when the ARM first writes it, if it does */
+#else
+    memset(s_zb, 0, sizeof s_zb);
+#endif
+    s_stats.z_cut = 0; s_stats.z_hidden = 0;
+#ifdef VPY3D_ZBUF_V3D
+    s_gnv = s_gnt = 0;
+#endif
+    s_xc_n = s_xc_v = s_xc_f = s_xc_next = 0;
+}
+static int xc_same(const vpy_xf *a, const vpy_xf *b)
+{
+    for (int i = 0; i < 9; i++) if (a->m[i] != b->m[i]) return 0;
+    return a->t[0] == b->t[0] && a->t[1] == b->t[1] && a->t[2] == b->t[2];
+}
+/* the fill's placing of M at MV, or -1 */
+static int xc_find(const vpy_mesh *m, const vpy_xf *mv)
+{
+    for (int k = 0; k < s_xc_n; k++) {          /* the draw comes in the fill's order: from the last */
+        const int j = (s_xc_next + k) % s_xc_n;
+        if (s_xc[j].m == m && xc_same(&s_xc[j].mv, mv)) { s_xc_next = j + 1; return j; }
+    }
+    return -1;
+}
+void vpy3d_set_zbuf(int mode)
+{
+#ifdef VPY3D_ZBUF_V3D
+    if (s_zmode == VPY3D_Z_FILL && mode != VPY3D_Z_FILL) gpu_flush();      /* the fill is over: the test reads s_zb */
+#endif
+    s_zmode = mode;
+}
+void vpy3d_set_zjump(int32_t q16) { s_zjump = q16 > 0 ? q16 : 0; }
+void vpy3d_set_ztag(int on) { s_ztag = on ? 1u : 0u; }
+/* VPY3D_ZBUF_DEBUG: the buffer itself, to look at under the strokes (MGS's gallery_svg draws
+ * it): what is in front where, when a stroke stays that should not */
+#ifdef VPY3D_ZBUF_DEBUG
+const uint16_t *vpy3d_zbuf_debug(int *w, int *h) { *w = ZW; *h = ZH; return &s_zb[0][0]; }
+#endif
+
+static inline float z_inv(int32_t z) { return 65535.0f * (float)s_near / (float)z; }
+/* a camera-space point to buffer cells (x, y) and its 1/z, as proj_x / proj_y place it */
+VPY3D_FAST static void z_cell(const int32_t *p, float *o)
+{
+    const float z = (float)p[2], fx = (float)s_focal * (float)s_asp_num / (float)s_asp_den;
+    float x = ((float)p[0] - (float)s_eye_off) * fx / z;
+    if (s_eye_off) x += (float)s_eye_off * fx / (float)s_converge;
+    o[0] = (x + (float)s_clip_x) * (float)ZW / (2.0f * (float)s_clip_x);
+    o[1] = ((float)s_clip_y - (float)p[1] * (float)s_focal / z) * (float)ZH / (2.0f * (float)s_clip_y);
+    o[2] = z_inv(p[2]);
+}
+
+/* One triangle in: corners in cells, [2] = 1/z. Edge functions stepped across
+ * the bounding box, cell centres in (m1_dl.c's ztri). */
+/* VPY3D_ZSTATS: what the depth buffer's two passes do, counted (a measuring build; MGS's
+ * HOST_CULL_LOG prints them): [0] triangles given, [1] triangles with cells, [2] rows, [3] cells
+ * visited, [4] cells written (nearer than what was there), [5] strokes tested, [6] samples. */
+#ifdef VPY3D_ZSTATS
+uint32_t vpy3d_zstats[8];
+#define ZSTAT(i, n) (vpy3d_zstats[i] += (uint32_t)(n))
+#else
+#define ZSTAT(i, n) (void)0
+#endif
+VPY3D_FAST static void z_tri_arm(const float *a, const float *b, const float *c)
+{
+#ifdef VPY3D_ZBUF_V3D
+    if (s_zb_stale) { memset(s_zb, 0, sizeof s_zb); s_zb_stale = 0; }
+    s_arm_used = 1;
+#endif
+    float area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    if (area > -1e-4f && area < 1e-4f) return;
+    if (area < 0) { const float *t = b; b = c; c = t; area = -area; }
+    float fx0 = a[0], fx1 = a[0], fy0 = a[1], fy1 = a[1];
+    if (b[0] < fx0) fx0 = b[0]; if (c[0] < fx0) fx0 = c[0];
+    if (b[0] > fx1) fx1 = b[0]; if (c[0] > fx1) fx1 = c[0];
+    if (b[1] < fy0) fy0 = b[1]; if (c[1] < fy0) fy0 = c[1];
+    if (b[1] > fy1) fy1 = b[1]; if (c[1] > fy1) fy1 = c[1];
+    ZSTAT(0, 1);
+    if (fx1 < 0 || fy1 < 0 || fx0 > ZW - 1 || fy0 > ZH - 1) return;
+    int x0 = fx0 < 0 ? 0 : (int)fx0, x1 = fx1 > ZW - 1 ? ZW - 1 : (int)fx1;
+    ZSTAT(1, 1);
+    int y0 = fy0 < 0 ? 0 : (int)fy0, y1 = fy1 > ZH - 1 ? ZH - 1 : (int)fy1;
+    const float inv = 1.0f / area;
+    const float e0x = (b[1] - c[1]) * inv, e0y = (c[0] - b[0]) * inv;
+    const float e1x = (c[1] - a[1]) * inv, e1y = (a[0] - c[0]) * inv;
+    const float px = x0 + 0.5f, py = y0 + 0.5f;
+    float w0r = ((b[0] - px) * (c[1] - py) - (c[0] - px) * (b[1] - py)) * inv;
+    float w1r = ((c[0] - px) * (a[1] - py) - (a[0] - px) * (c[1] - py)) * inv;
+    /* EACH ROW'S SPAN, solved, not searched. The three weights are linear in x, so where each
+     * is >= 0 is a range of cells; their overlap is the triangle's span on the row, and 1/z
+     * along it is linear too. Testing every cell of the bounding box (m1_dl.c's way) visited
+     * twice the cells a triangle covers, each with three weights and a blend: the depth fill
+     * was 38-48 ms of MGS's submarine frame on the debug cart (2026-10-31) */
+    const float e2x = -e0x - e1x, e2y = -e0y - e1y;
+    const float dzx = e0x * (a[2] - c[2]) + e1x * (b[2] - c[2]);
+    const float dzy = e0y * (a[2] - c[2]) + e1y * (b[2] - c[2]);
+    float w2r = 1.0f - w0r - w1r;
+    float izr = c[2] + w0r * (a[2] - c[2]) + w1r * (b[2] - c[2]);
+    const int last = x1 - x0;
+    const unsigned tag = s_ztag;
+    const float e[3] = { e0x, e1x, e2x };
+    const float r[3] = { e0x != 0.0f ? 1.0f / e0x : 0.0f, e1x != 0.0f ? 1.0f / e1x : 0.0f,
+                         e2x != 0.0f ? 1.0f / e2x : 0.0f };    /* a division per triangle, not per row */
+    for (int y = y0; y <= y1; y++, w0r += e0y, w1r += e1y, w2r += e2y, izr += dzy) {
+        /* w(k) = w + k * e >= 0: from ceil(-w / e) when e > 0, up to floor(-w / e) when e < 0 */
+        float lo = 0.0f, hi = (float)last;
+        const float w[3] = { w0r, w1r, w2r };
+        for (int i = 0; i < 3; i++) {
+            if (e[i] > 0.0f)      { const float k = -w[i] * r[i]; if (k > lo) lo = k; }
+            else if (e[i] < 0.0f) { const float k = -w[i] * r[i]; if (k < hi) hi = k; }
+            else if (w[i] < 0.0f) { lo = 1.0f; hi = 0.0f; }
+        }
+        if (lo > hi) continue;
+        int k0 = (int)lo;
+        if ((float)k0 < lo) k0++;
+        const int k1 = (int)hi;
+        uint16_t *row = s_zb[y] + x0;
+        float iz = izr + (float)k0 * dzx;
+        ZSTAT(2, 1); ZSTAT(3, k1 - k0 + 1);
+        for (int k = k0; k <= k1; k++, iz += dzx) {
+            const unsigned q = iz >= 65535.0f ? 65535u : (unsigned)iz;
+            if (q > row[k]) { row[k] = (uint16_t)((q & ~1u) | tag); ZSTAT(4, 1); }
+        }
+    }
+}
+
+#ifdef VPY3D_ZBUF_V3D
+/* VPY3D_ZBUF_V3D: THE FILL ON THE PITREX'S GPU (uvmc2-sdk/pitrex/uvm2_pitrex_v3d.h). The faces go
+ * to the Zero 2's 3D unit instead of the loop above, and before the first test the unit's buffer
+ * is folded into s_zb: the test, its tags and its margins are the same as the ARM's. The unit
+ * takes 1/z linear on the screen as the ARM does (its depth 1 - 1/z * near, 0 = near), cells
+ * as its pixels, and a tag byte: 1 a surface, 2 one vpy3d_set_ztag marked, 0 nothing.
+ * A unit that fails is not used again: the faces it had are filled here, and so are the rest.
+ * (MGS: the fill was ~15 ms of the ARM's frame, 2026-12-09.) */
+#include <stdio.h>
+#include "uvm2_pitrex_v3d.h"
+extern unsigned long uvm2_now_us(void);
+#ifndef VPY3D_V3D_GUARD
+#define VPY3D_V3D_GUARD 1024            /* cells past each edge: the unit's range is +-2048 */
+#endif
+static int s_gpu;                       /* 0 not tried, 1 in use, -1 off */
+static uint32_t *s_gv;
+static uint16_t *s_gi;
+static int s_gmax_v, s_gmax_t;
+uint32_t vpy3d_gpu_stats[6];            /* frames, triangles, on the ARM (no room / failed), fails, merge us, the unit's us */
+static int gpu_ready(void)
+{
+    if (s_gpu == 0) {
+        s_gpu = uvm2_v3d_init() == 0 ? 1 : -1;
+        if (s_gpu > 0) { s_gv = uvm2_v3d_vertex_memory(&s_gmax_v); s_gi = uvm2_v3d_index_memory(&s_gmax_t); }
+        printf("vpy3d: depth fill on the %s: %s\n", s_gpu > 0 ? "GPU" : "ARM", uvm2_v3d_report());
+    }
+    return s_gpu > 0;
+}
+static void gpu_put(const float *p, unsigned tag)
+{
+    float z = 1.0f - p[2] * (1.0f / 65535.0f);
+    if (z < 0.0f) z = 0.0f; else if (z > 1.0f) z = 1.0f;
+    uvm2_v3d_pack(s_gv + s_gnv * UVM2_V3D_VERT_WORDS, p[0], p[1], z, (float)tag * (1.0f / 255.0f));
+    s_gnv++;
+}
+/* one side of the guard band: the polygon IN (n corners) cut to (axis, k, sign), into OUT */
+static int gpu_cut(float (*in)[3], int n, float (*out)[3], int axis, float k, float sign)
+{
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        const float *a = in[i], *b = in[(i + 1) % n];
+        const float da = (a[axis] - k) * sign, db = (b[axis] - k) * sign;
+        if (da <= 0) { out[m][0] = a[0]; out[m][1] = a[1]; out[m][2] = a[2]; m++; }
+        if ((da < 0) != (db < 0) && da != db) {      /* 1/z is linear on the screen: so is the cut */
+            const float t = da / (da - db);
+            for (int j = 0; j < 3; j++) out[m][j] = a[j] + (b[j] - a[j]) * t;
+            m++;
+        }
+    }
+    return m;
+}
+VPY3D_FAST static void z_tri(const float *a, const float *b, const float *c)
+{
+    if (!gpu_ready()) { z_tri_arm(a, b, c); return; }
+    const float lo_x = -VPY3D_V3D_GUARD, hi_x = ZW + VPY3D_V3D_GUARD, lo_y = -VPY3D_V3D_GUARD, hi_y = ZH + VPY3D_V3D_GUARD;
+    float p[10][3], q[10][3];
+    int n = 3;
+    p[0][0] = a[0]; p[0][1] = a[1]; p[0][2] = a[2];
+    p[1][0] = b[0]; p[1][1] = b[1]; p[1][2] = b[2];
+    p[2][0] = c[0]; p[2][1] = c[1]; p[2][2] = c[2];
+    int outside = 0;
+    for (int i = 0; i < 3; i++) outside |= p[i][0] < lo_x || p[i][0] > hi_x || p[i][1] < lo_y || p[i][1] > hi_y;
+    if (outside) {
+        n = gpu_cut(p, n, q, 0, lo_x, -1.0f); n = gpu_cut(q, n, p, 0, hi_x, 1.0f);
+        n = gpu_cut(p, n, q, 1, lo_y, -1.0f); n = gpu_cut(q, n, p, 1, hi_y, 1.0f);
+        if (n < 3) return;
+    }
+    if (s_gnv + n > s_gmax_v || s_gnt + n - 2 > s_gmax_t) {     /* no room left this frame: here, not lost */
+        vpy3d_gpu_stats[2]++;
+        z_tri_arm(a, b, c);
+        return;
+    }
+    const unsigned tag = 1u + s_ztag;
+    const int v0 = s_gnv;
+    for (int i = 0; i < n; i++) gpu_put(p[i], tag);
+    for (int i = 1; i + 1 < n; i++) {                           /* a fan: the cut is convex */
+        uint16_t *t = s_gi + s_gnt * 3;
+        t[0] = (uint16_t)v0; t[1] = (uint16_t)(v0 + i); t[2] = (uint16_t)(v0 + i + 1);
+        s_gnt++;
+    }
+    vpy3d_gpu_stats[1] += (uint32_t)(n - 2);
+}
+/* the unit's frame, folded into s_zb (where the ARM may have filled some faces itself) */
+static void gpu_flush(void)
+{
+    s_gzb = 0;
+    if (s_gpu <= 0 || !s_gnt) {
+        if (s_zb_stale) { memset(s_zb, 0, sizeof s_zb); s_zb_stale = 0; }   /* (the test reads s_zb: empty) */
+        s_gnv = s_gnt = 0;
+        return;
+    }
+    const uint32_t *zb = uvm2_v3d_frame_packed(ZW, ZH, s_gnv, s_gnt);
+    if (!zb) {                          /* off from now on; this frame's faces filled here */
+        printf("vpy3d: the GPU failed, the depth fill goes back to the ARM: %s\n", uvm2_v3d_report());
+        vpy3d_gpu_stats[3]++;
+        s_gpu = -1;
+        const unsigned keep = s_ztag;
+        for (int t = 0; t < s_gnt; t++) {
+            float v[3][3];
+            for (int k = 0; k < 3; k++) {
+                const uint32_t *w = s_gv + s_gi[t * 3 + k] * UVM2_V3D_VERT_WORDS;
+                union { uint32_t u; float f; } z, g;
+                z.u = w[1]; g.u = w[3];
+                v[k][0] = (float)(int16_t)(w[0] & 0xFFFFu) * (1.0f / 16.0f);
+                v[k][1] = (float)(int16_t)(w[0] >> 16) * (1.0f / 16.0f);
+                v[k][2] = (1.0f - z.f) * 65535.0f;
+                s_ztag = g.f * 255.0f > 1.5f;
+            }
+            z_tri_arm(v[0], v[1], v[2]);
+        }
+        s_ztag = keep;
+        s_gnv = s_gnt = 0;
+        return;
+    }
+    const uint32_t t0 = (uint32_t)uvm2_now_us();
+    const int stride = uvm2_v3d_stride();
+    if (!s_arm_used) { s_gzb = zb; s_gstride = stride; }       /* read as it is */
+    else for (int y = 0; y < ZH; y++) {
+        const uint32_t *src = zb + y * stride;
+        uint16_t *row = s_zb[y];
+        for (int x = 0; x < ZW; x++) {
+            const uint32_t w = src[x];
+            if (!(w >> 24)) continue;                       /* nothing there */
+            const unsigned q = (0xFFFFFFu - (w & 0xFFFFFFu)) >> 8;
+            const unsigned v = (q & ~1u) | ((w >> 24) == 2u);
+            if (q > row[x]) row[x] = (uint16_t)v;
+        }
+    }
+    const uvm2_v3d_times *tm = uvm2_v3d_last_times();
+    vpy3d_gpu_stats[0]++;
+    vpy3d_gpu_stats[4] = (uint32_t)uvm2_now_us() - t0;
+    vpy3d_gpu_stats[5] = tm->build_us + tm->bin_us + tm->render_us + tm->sync_us;
+    s_gnv = s_gnt = 0;
+}
+#else
+#define z_tri z_tri_arm
+#endif
+
+/* One face in (TC: the mesh's vertices in camera space), cut at the near plane
+ * first. m1_dl.c dropped a face with a corner behind it, which Virtua Fighter's
+ * ring never shows; a room seen from inside does: MGS's dock, from the ground,
+ * had its walls and floor run past the camera and hid nothing behind them. */
+#define Z_FACE_MAX 32                   /* corners after the cut: n + 1 at most */
+VPY3D_FAST static void z_face(const vpy_mesh *m, int f, int32_t (*tc)[3])
+{
+    const int n = PFn[m->f0 + f];
+    const uint16_t *ix = &PFV[PFs[m->f0 + f]];
+    int32_t cut[Z_FACE_MAX][3];
+    float P[3], Q[3], R[3];
+    int nc = 0, behind = 0;
+    if (n < 3 || n >= Z_FACE_MAX) return;
+    for (int k = 0; k < n; k++) behind += tc[ix[k]][2] < s_near;
+    if (behind == n) return;
+    for (int k = 0; k < n; k++) {               /* Sutherland-Hodgman against z = s_near */
+        const int32_t *a = tc[ix[k]], *b = tc[ix[(k + 1) % n]];
+        const int ain = a[2] >= s_near, bin = b[2] >= s_near;
+        if (ain) { cut[nc][0] = a[0]; cut[nc][1] = a[1]; cut[nc][2] = a[2]; nc++; }
+        if (ain != bin) {
+            const int64_t t = ((int64_t)(s_near - a[2]) << 16) / (b[2] - a[2]);
+            cut[nc][0] = a[0] + (int32_t)(((int64_t)(b[0] - a[0]) * t) >> 16);
+            cut[nc][1] = a[1] + (int32_t)(((int64_t)(b[1] - a[1]) * t) >> 16);
+            cut[nc][2] = s_near;
+            nc++;
+        }
+    }
+    z_cell(cut[0], P);
+    z_cell(cut[1], Q);
+    for (int k = 2; k < nc; k++) {              /* a fan: the faces are convex, and so is the cut */
+        z_cell(cut[k], R);
+        z_tri(P, Q, R);
+        Q[0] = R[0]; Q[1] = R[1]; Q[2] = R[2];
+    }
+}
+
+/* the farthest of the 3x3 cells round (x, y), 0 = empty; *out set when one of them is not a
+ * tagged (vpy3d_set_ztag) surface: background, or something else's */
+static int s_out;
+VPY3D_FAST static unsigned z_far(int x, int y)
+{
+    unsigned m = 65535;
+    if (x >= 1 && x < ZW - 1 && y >= 1 && y < ZH - 1) {   /* inside: no edge to test */
+        const unsigned z[9] = { ZB(y - 1, x - 1), ZB(y - 1, x), ZB(y - 1, x + 1), ZB(y, x - 1), ZB(y, x), ZB(y, x + 1),
+                                ZB(y + 1, x - 1), ZB(y + 1, x), ZB(y + 1, x + 1) };
+        unsigned all = 1;
+        for (int i = 0; i < 9; i++) { if (z[i] < m) m = z[i]; all &= z[i]; }
+        s_out = !(all & 1u);
+        return m;
+    }
+    s_out = 0;
+    for (int dy = -1; dy <= 1; dy++) {
+        const int Y = y + dy;
+        if (Y < 0 || Y >= ZH) { s_out = 1; return 0; }
+        for (int dx = -1; dx <= 1; dx++) {
+            const int X = x + dx;
+            if (X < 0 || X >= ZW) { s_out = 1; return 0; }
+            const unsigned z = ZB(Y, X);
+            if (z < m) m = z;
+            if (!(z & 1u)) s_out = 1;
+        }
+    }
+    return m;
+}
+
+/* A line in camera space, as vpy3d_line_cam draws it, minus what is behind a
+ * nearer surface: sampled once per cell, short hidden stretches bridged, short
+ * survivors dropped (m1_dl.c's ztest_filter). 1/z is linear on the screen, so
+ * the samples' depths are the ends' interpolated. */
+VPY3D_FAST static void z_line_cam(const int32_t *a, const int32_t *b, int br)
+{
+    int64_t x0 = a[0], y0 = a[1], z0 = a[2];
+    int64_t x1 = b[0], y1 = b[1], z1 = b[2];
+    static uint8_t vis[256];
+    if (z0 < s_near && z1 < s_near) return;
+    if (z0 < s_near) {
+        int64_t k = ((s_near - z0) << 16) / (z1 - z0);
+        x0 += ((x1 - x0) * k) >> 16; y0 += ((y1 - y0) * k) >> 16; z0 = s_near;
+    }
+    if (z1 < s_near) {
+        int64_t k = ((s_near - z1) << 16) / (z0 - z1);
+        x1 += ((x0 - x1) * k) >> 16; y1 += ((y0 - y1) * k) >> 16; z1 = s_near;
+    }
+    const int64_t sx0 = proj_x(x0, z0), sy0 = proj_y(y0, z0), sx1 = proj_x(x1, z1), sy1 = proj_y(y1, z1);
+    /* the part inside the window (Liang-Barsky): samples off it would read outside the buffer */
+    float t0 = 0, t1 = 1;
+    {
+        const float dx = (float)(sx1 - sx0), dy = (float)(sy1 - sy0);
+        const float p[4] = { -dx, dx, -dy, dy };
+        const float q[4] = { (float)(sx0 + s_clip_x), (float)(s_clip_x - sx0),
+                             (float)(sy0 + s_clip_y), (float)(s_clip_y - sy0) };
+        for (int i = 0; i < 4; i++) {
+            if (p[i] == 0) { if (q[i] < 0) return; continue; }
+            const float r = q[i] / p[i];
+            if (p[i] < 0) { if (r > t1) return; if (r > t0) t0 = r; }
+            else          { if (r < t0) return; if (r < t1) t1 = r; }
+        }
+    }
+    const float cx = (float)ZW / (2.0f * (float)s_clip_x), cy = (float)ZH / (2.0f * (float)s_clip_y);
+    const float ex = (float)(sx1 - sx0) * cx, ey = (float)(sy1 - sy0) * cy;
+    const float L = __builtin_sqrtf(ex * ex + ey * ey) * (t1 - t0);     /* cells */
+    int steps = (int)L + 1;
+    if (steps > 255) steps = 255;
+    const float iz0 = z_inv((int32_t)z0), iz1 = z_inv((int32_t)z1);
+    const float keep = 1.0f - (float)VPY3D_ZTOL_Q16 / 65536.0f;
+    const float jump = 1.0f + (float)s_zjump / 65536.0f;
+    int any = 0, all = 1;
+    ZSTAT(5, 1); ZSTAT(6, steps + 1);
+    /* the samples' cells and depths by steps, not each a division */
+    const float dt = (t1 - t0) / (float)steps;
+    const float xa = ((float)sx0 + (float)s_clip_x) * cx, xd = (float)(sx1 - sx0) * cx;
+    const float ya = ((float)s_clip_y - (float)sy0) * cy, yd = -(float)(sy1 - sy0) * cy;
+    for (int j = 0; j <= steps; j++) {
+        const float t = t0 + dt * (float)j;
+        const float x = xa + xd * t;
+        const float y = ya + yd * t;
+        const unsigned far = z_far((int)x, (int)y);
+        const float iz = iz0 + (iz1 - iz0) * t;
+        if (!s_zjump) {
+            vis[j] = (uint8_t)(far == 0 || iz >= (float)far * keep);
+        } else {
+            /* only where the depth JUMPS: the farthest of the 3x3 round it clearly behind, or
+             * one of them not a tagged surface (its model's outline) -- vpy3d_set_zjump. Not
+             * its own cell's depth: a silhouette's face, seen edge on, is nearer at the cell's
+             * centre than the edge itself, and the outline came out in dashes. The untagged
+             * neighbour counts only when the stroke is not behind it: a guard wholly behind a
+             * wall has nothing but the wall's cells round him (MGS's dock, 2026-10-31) */
+            vis[j] = (uint8_t)(far == 0 || iz >= (float)far * jump || (s_out && iz >= (float)far * keep));
+        }
+        any |= vis[j]; all &= vis[j];
+    }
+    const float zmin = (float)VPY3D_ZMIN_Q8 / 256.0f;
+    if (!any) { s_stats.z_hidden++; return; }
+    if (all) { if (L >= zmin) line_screen(sx0, sy0, sx1, sy1, br); return; }
+    s_stats.z_cut++;
+    const int gap = (int)((float)VPY3D_ZGAP_Q8 / 256.0f * (float)steps / (L > 1 ? L : 1));
+    for (int j = 0; j <= steps; ) {             /* bridge the short hidden stretches */
+        if (vis[j]) { j++; continue; }
+        int e = j;
+        while (e <= steps && !vis[e]) e++;
+        if (j > 0 && e <= steps && e - j <= gap)
+            for (int k = j; k < e; k++) vis[k] = 1;
+        j = e;
+    }
+    for (int j = 0; j <= steps; ) {             /* and draw what is left */
+        if (!vis[j]) { j++; continue; }
+        int e = j;
+        while (e <= steps && vis[e]) e++;
+        const float ta = t0 + (t1 - t0) * (float)j / (float)steps, tb = t0 + (t1 - t0) * (float)(e - 1) / (float)steps;
+        if ((tb - ta) * L / (t1 - t0) >= zmin)
+            line_screen(sx0 + (int64_t)((float)(sx1 - sx0) * ta), sy0 + (int64_t)((float)(sy1 - sy0) * ta),
+                        sx0 + (int64_t)((float)(sx1 - sx0) * tb), sy0 + (int64_t)((float)(sy1 - sy0) * tb), br);
+        j = e;
+    }
+}
+#define Z_ON 1
+#else
+void vpy3d_zbuf_clear(void) { }
+void vpy3d_set_zbuf(int mode) { (void)mode; }
+void vpy3d_set_zjump(int32_t q16) { (void)q16; }
+void vpy3d_set_ztag(int on) { (void)on; }
+#define Z_ON 0
+#endif
+
 /* ── drawing a mesh ──────────────────────────────────────────────────────── */
 static void draw_scenery(const vpy_mesh *m, const vpy_xf *place, int br);
 static uint16_t rd16(const unsigned char *p);
@@ -740,7 +1312,7 @@ static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int br);
 void vpy3d_draw_mesh(const vpy_mesh *m, const vpy_xf *place, int br)
 {
     if (m->nf) draw_surface(m, place, br);
-    if (m->scenery) draw_scenery(m, place, br);
+    if (m->scenery && !(Z_ON && s_zmode == VPY3D_Z_FILL)) draw_scenery(m, place, br);   /* lines: no faces */
 }
 
 void vpy3d_set_scenery_fog(int32_t full_until, int32_t gone_at)
@@ -789,12 +1361,17 @@ static void draw_scenery(const vpy_mesh *m, const vpy_xf *place, int br)
                     sb = (int)((int64_t)lbr * (s_sfog_gone - z) / (s_sfog_gone - s_sfog_full));
                 if (sb < 4) sb = 0;                 /* too dim to see, still costs the beam */
             }
+#if Z_ON
+            if (sb > 0 && s_zmode == VPY3D_Z_TEST) z_line_cam(a, b, sb > 127 ? 127 : sb);
+            else
+#endif
             if (sb > 0) vpy3d_occl_line_cam(a, b, sb > 127 ? 127 : sb);
             a[0] = b[0]; a[1] = b[1]; a[2] = b[2];
         }
         d += n * ps;
     }
     unsigned no = rd16(d); d += 2;
+    if (Z_ON && s_zmode == VPY3D_Z_TEST) return;   /* the buffer is the occluder */
     for (unsigned o = 0; o < no; o++) {
         const unsigned n = *d & 0x7f, sh = (*d & 0x80) != 0, ps = sh ? 6 : 12;
         d++;
@@ -805,17 +1382,34 @@ static void draw_scenery(const vpy_mesh *m, const vpy_xf *place, int br)
     }
 }
 
-static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int br)
+VPY3D_FAST static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int br)
 {
     if (m->nv > VPY3D_MESH_MAXV || m->nf > VPY3D_MESH_MAXF || m->ne > VPY3D_MESH_MAXE) { s_stats.overflow++; return; }
     const vpy_xf *cam = vpy3d_camera();
     vpy_xf mv = vpy3d_mul(cam, place);         /* model -> camera, in one go */
+    PROF_T(pt0);
+    int32_t (*tc)[3] = TC;
+    uint8_t *fv = FV;
+    int placed = 0;
+#if Z_ON
+    if (s_zmode == VPY3D_Z_FILL) {             /* placed straight into the cache, if it has room */
+        if (s_xc_n < XC_N && s_xc_v + m->nv <= VPY3D_XCACHE_V && s_xc_f + m->nf <= VPY3D_XCACHE_F) {
+            s_xc[s_xc_n].m = m; s_xc[s_xc_n].mv = mv; s_xc[s_xc_n].v = s_xc_v; s_xc[s_xc_n].f = s_xc_f;
+            tc = &s_xc_tc[s_xc_v]; fv = &s_xc_fv[s_xc_f];
+            s_xc_v += m->nv; s_xc_f += m->nf; s_xc_n++;
+        }
+    } else if (s_zmode == VPY3D_Z_TEST) {
+        const int j = xc_find(m, &mv);
+        if (j >= 0) { tc = &s_xc_tc[s_xc[j].v]; fv = &s_xc_fv[s_xc[j].f]; placed = 1; }
+    }
+#endif
 
+    if (!placed) {
     for (int i = 0; i < m->nv; i++) {
         const int16_t *p = MV(m, i);
         for (int r = 0; r < 3; r++) {
             int32_t s = (mv.m[r*3+0] * p[0] + mv.m[r*3+1] * p[1] + mv.m[r*3+2] * p[2]) >> 14;
-            TC[i][r] = s + mv.t[r];
+            tc[i][r] = s + mv.t[r];
         }
     }
 
@@ -827,18 +1421,32 @@ static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int br)
         int64_t nx = (int64_t)(mv.m[0]*n[0] + mv.m[1]*n[1] + mv.m[2]*n[2]) >> 14;
         int64_t ny = (int64_t)(mv.m[3]*n[0] + mv.m[4]*n[1] + mv.m[5]*n[2]) >> 14;
         int64_t nz = (int64_t)(mv.m[6]*n[0] + mv.m[7]*n[1] + mv.m[8]*n[2]) >> 14;
-        const int32_t *v = TC[PFV[PFs[m->f0 + f]]];
-        FV[f] = (uint8_t)((nx*v[0] + ny*v[1] + nz*v[2]) < 0);
+        const int32_t *v = tc[PFV[PFs[m->f0 + f]]];
+        fv[f] = (uint8_t)((nx*v[0] + ny*v[1] + nz*v[2]) < 0);
     }
+    }
+    PROF_ADD(0, pt0);
+#if Z_ON
+    if (s_zmode == VPY3D_Z_FILL) {            /* the front faces in, nothing drawn */
+        /* a plate's too, one-sided: the back of a ceiling seen from above hid the whole floor
+         * under it (MGS's dock, 2026-10-27), and the PS1 culled it as a back face */
+        PROF_T(pt1);
+        for (int f = 0; f < m->nf; f++)
+            if (fv[f]) z_face(m, f, tc);
+        PROF_ADD(1, pt1);
+        return;
+    }
+#endif
+    PROF_T(pt2);
 
     for (int e = 0; e < m->ne; e++) {
         const vpy3d_edge *E = &PE[m->e0 + e];
         int draw;
         if (E->seam)           draw = 0;                         /* a cut the next mesh continues */
-        else if (E->f1 < 0)    draw = m->open ? 1 : FV[E->f0];   /* a rim */
-        else if (E->hard)      draw = FV[E->f0] | FV[E->f1];     /* a crease */
-        else                   draw = FV[E->f0] != FV[E->f1];    /* a silhouette */
-        ES[e] = (uint8_t)(!E->seam && (E->f1 < 0 || FV[E->f0] != FV[E->f1]));
+        else if (E->f1 < 0)    draw = m->open ? 1 : fv[E->f0];   /* a rim */
+        else if (E->hard)      draw = fv[E->f0] | fv[E->f1];     /* a crease */
+        else                   draw = fv[E->f0] != fv[E->f1];    /* a silhouette */
+        ES[e] = (uint8_t)(!E->seam && (E->f1 < 0 || fv[E->f0] != fv[E->f1]));
         if (s_wire) draw = 1;             /* a cage keeps what the solid hides */
         ED[e] = (uint8_t)draw;
         if (!draw) s_stats.culled++;
@@ -876,8 +1484,15 @@ static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int br)
      * game asked for it, so a mesh drawn after a silhouette is cut by it like any
      * line; otherwise exactly what it always was. With occlusion on and no
      * occluder added this is still vpy3d_line_cam plus one compare. */
+#if Z_ON
+#define MESH_LINE(p, q) do { PROF_T(pl); \
+        (s_zmode == VPY3D_Z_TEST ? z_line_cam((p), (q), br) : \
+         s_mesh_occl ? vpy3d_occl_line_cam((p), (q), br) : vpy3d_line_cam((p), (q), br)); \
+        PROF_ADD(3, pl); } while (0)
+#else
 #define MESH_LINE(p, q) (s_mesh_occl ? vpy3d_occl_line_cam((p), (q), br) \
                                      : vpy3d_line_cam((p), (q), br))
+#endif
 
     /* Put them in an order the BEAM likes. A stroke that starts where the last
      * one ended pays no blanked jump (~48 cycles), and — the part that is not
@@ -891,22 +1506,30 @@ static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int br)
      * follows the mesh's own connectivity, which is exact — two runs meet or they
      * do not — so it cannot invent a join that is not there. */
     if (!s_chain) {
-        for (int i = 0; i < ns; i++) MESH_LINE(TC[RA[i]], TC[RB[i]]);
+        for (int i = 0; i < ns; i++) MESH_LINE(tc[RA[i]], tc[RB[i]]);
+        PROF_ADD(2, pt2);
         return;
     }
-    int cur = -1;
+    /* The next run is the lowest-numbered unused one with an end where the beam is (its start
+     * before its end when both are), else the lowest unused: found through the runs at each
+     * vertex rather than by searching them all, which was a run's every pick over every run
+     * (MGS's submarine and dock, 2026-10-31) */
+    for (int i = 0; i < ns; i++) RH[RA[i]] = RH[RB[i]] = -1;
+    for (int i = ns - 1; i >= 0; i--) {
+        RN[2 * i + 1] = RH[RB[i]]; RH[RB[i]] = (int16_t)(2 * i + 1);
+        RN[2 * i]     = RH[RA[i]]; RH[RA[i]] = (int16_t)(2 * i);
+    }
+    int cur = -1, lowest = 0;
     for (int done = 0; done < ns; done++) {
         int pick = -1, flip = 0;
         if (cur >= 0) {
-            for (int i = 0; i < ns; i++) {
-                if (RU[i]) continue;
-                if (RA[i] == cur) { pick = i; flip = 0; break; }
-                if (RB[i] == cur) { pick = i; flip = 1; break; }
-            }
+            while (RH[cur] >= 0 && RU[RH[cur] >> 1]) RH[cur] = RN[RH[cur]];
+            if (RH[cur] >= 0) { pick = RH[cur] >> 1; flip = RA[pick] != cur; }
         }
         if (pick < 0) {                       /* nothing meets the beam: lift it */
-            for (int i = 0; i < ns; i++) if (!RU[i]) { pick = i; flip = 0; break; }
-            if (pick < 0) break;
+            while (lowest < ns && RU[lowest]) lowest++;
+            if (lowest >= ns) break;
+            pick = lowest; flip = 0;
         } else {
             s_stats.chained++;
         }
@@ -916,9 +1539,10 @@ static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int br)
         /* A run that loses its start to an occluder no longer begins where the
          * beam is, so `chained` counts the joins the mesh offers, not the ones
          * that survived the cut. */
-        MESH_LINE(TC[a], TC[b]);
+        MESH_LINE(tc[a], tc[b]);
         cur = b;
     }
+    PROF_ADD(2, pt2);
 #undef MESH_LINE
 }
 
@@ -1043,6 +1667,7 @@ void vpy3d_reset_counts(void)
 {
     s_stats.strokes = 0; s_stats.culled = 0; s_stats.merged = 0;
     s_stats.occl_cut = 0; s_stats.occl_refused = 0; s_stats.occl_full = 0;
+    s_stats.z_cut = 0; s_stats.z_hidden = 0;
 }
 
 /* ── one solid hiding another ─────────────────────────────────────────────────

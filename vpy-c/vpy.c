@@ -194,6 +194,8 @@ void vpy_flush(void)
 }
 
 int vpy_pending_strokes(void) { return s_nsb; }
+/* The frame's strokes so far, thrown away: for a caller that will not present this frame. */
+void vpy_drop_pending(void) { s_nsb = 0; }
 
 /* Read back a stroke that is buffered but not yet sent. For telemetry and for
  * capture harnesses: it is the only way to see the frame a game actually built
