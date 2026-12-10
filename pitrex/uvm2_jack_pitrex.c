@@ -65,10 +65,16 @@ static int bt_on(void)
 /* A Bluetooth device has two sides, so what goes to it always has: left, right, left... (a
  * game's one channel goes to both). The port counts entries; the jack counts samples. */
 static uint32_t bt_fill(void) { return (UVM2_PITREX_SOUND->w - UVM2_PITREX_SOUND->r) / 2u; }
+/* NEVER MORE THAN THE RING HOLDS: a write past the reader overwrites what it has still to
+ * send, which it then sends early AND again in its place: the sound twice, a ring apart
+ * (heard as an echo in mgs, console 2026-12-10). What does not fit is left out, counted. */
+uint32_t uvm2_jack_bt_clipped;
 static void bt_write(const int16_t *l, const int16_t *r, int n)
 {
     struct uvm2_pitrex_sound *p = UVM2_PITREX_SOUND;
     uint32_t w = p->w;
+    const uint32_t used = w - p->r, room = used >= UVM2_PITREX_SOUND_RING ? 0u : (UVM2_PITREX_SOUND_RING - used) / 2u;
+    if ((uint32_t)n > room) { uvm2_jack_bt_clipped += (uint32_t)n - room; n = (int)room; }
     p->hz = UVM2_JACK_RATE;
     p->channels = 2;
     for (int i = 0; i < n; i++) {
@@ -97,23 +103,36 @@ int uvm2_jack_set(int on)
     return 0;
 }
 
+/* WHERE THE SOUND GOES IS DECIDED ONCE, WHEN THE ROOM IS ASKED FOR, and the writes that follow
+ * go there. Asked twice, the Bluetooth device's state could answer differently between the two
+ * (bt_on looks at the clock): the room of the speaker written into the device's ring, past its
+ * end, or a tenth of a second meant for the device out of the speaker as well. Both heard as an
+ * echo (mgs, console 2026-12-10). uvm2_jack_dest_flips counts the times they would have differed. */
+static int s_dest_bt = -1;
+uint32_t uvm2_jack_dest_flips;
+static int dest_bt(void)
+{
+    if (s_dest_bt < 0) s_dest_bt = bt_on();
+    return s_dest_bt;
+}
 int uvm2_jack_space(void)
 {
     if (!s_on) return 0;
-    const int bt = bt_on();
+    const int bt = s_dest_bt = bt_on();
     const uint32_t fill = bt ? bt_fill() : uvm2_smp_stream_fill(), ahead = bt ? BT_AHEAD : JACK_AHEAD;
     return fill >= ahead ? 0 : (int)(ahead - fill);
 }
 
 int uvm2_jack_queued(void)
 {
-    return !s_on ? 0 : bt_on() ? (int)bt_fill() : (int)uvm2_smp_stream_fill();
+    return !s_on ? 0 : dest_bt() ? (int)bt_fill() : (int)uvm2_smp_stream_fill();
 }
 
 void uvm2_jack_write(const int16_t *s, int n)
 {
     if (!s_on) return;
-    if (bt_on()) bt_write(s, s, n);
+    if (dest_bt() != bt_on()) uvm2_jack_dest_flips++;
+    if (dest_bt()) bt_write(s, s, n);
     else uvm2_smp_stream_write(s, n);
 }
 
@@ -121,7 +140,7 @@ void uvm2_jack_write(const int16_t *s, int n)
 void uvm2_jack_write_lr(const int16_t *l, const int16_t *r, int n)
 {
     int16_t mono[JACK_CHUNK];
-    if (s_on && bt_on()) { bt_write(l, r, n); return; }
+    if (s_on && dest_bt()) { if (!bt_on()) uvm2_jack_dest_flips++; bt_write(l, r, n); return; }
     while (s_on && n > 0) {
         const int take = n < JACK_CHUNK ? n : JACK_CHUNK;
         for (int i = 0; i < take; i++) mono[i] = (int16_t)(((int32_t)l[i] + r[i]) / 2);
