@@ -474,6 +474,18 @@ void vpy3d_set_zbuf(int mode);
  * creases. What stays is the outline against what is behind -- the background, or a limb
  * across the body. Set it around the meshes it is for, back to 0 after (MGS's characters). */
 void vpy3d_set_zjump(int32_t q16);
+/* Under vpy3d_set_zjump: ONLY THE OUTER OUTLINE (1) -- a stroke stays only where a cell beside it
+ * is not a tagged surface (background, or something untagged), never for a depth jump between
+ * tagged surfaces: a limb across the body is no line, and tagged things that overlap come out as
+ * one silhouette. 0, the default: the jumps count too. */
+void vpy3d_set_zouter(int on);
+/* After a Z_FILL with vpy3d_set_ztag, under Z_TEST: draw the OUTLINE OF THE TAGGED CELLS -- those
+ * the tagged surfaces won, nothing nearer over them -- straight from the depth buffer: a loop
+ * round each shape and each hole in one, simplified until no corner left out is farther than
+ * tol_q8 / 256 cells from the line, loops shorter than min_edges cell edges left out. For things
+ * too small in the buffer for vpy3d_set_zjump to tell their outline from their inside: draw
+ * them filled and tagged, do not draw their meshes, and call this. Returns the loops drawn. */
+int vpy3d_outline_tagged(int br, int tol_q8, int min_edges);
 /* The surfaces filled from now on are TAGGED (1) or not (0, the default): a bit kept in the
  * depth buffer's lowest. Under vpy3d_set_zjump a stroke with an untagged cell beside it --
  * background, or another thing's surface -- is on its model's outline and stays, whatever the

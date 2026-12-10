@@ -781,6 +781,7 @@ volatile uint32_t vpy3d_prof_us[4];
 #endif
 static int s_zmode;
 static int32_t s_zjump;                 /* vpy3d_set_zjump: 0 = every visible stroke */
+static int     s_zouter;                /* vpy3d_set_zouter: the jumps between tagged surfaces left out */
 static unsigned s_ztag;                 /* vpy3d_set_ztag: the bit FILL writes with a surface */
 #if defined(VPY3D_ZBUF_W) && defined(VPY3D_ZBUF_H)
 #ifndef VPY3D_ZBUF_ATTR
@@ -909,6 +910,7 @@ void vpy3d_set_zbuf(int mode)
     s_zmode = mode;
 }
 void vpy3d_set_zjump(int32_t q16) { s_zjump = q16 > 0 ? q16 : 0; }
+void vpy3d_set_zouter(int on) { s_zouter = on != 0; }
 void vpy3d_set_ztag(int on) { s_ztag = on ? 1u : 0u; }
 /* VPY3D_ZBUF_DEBUG: the buffer itself, to look at under the strokes (MGS's gallery_svg draws
  * it): what is in front where, when a stroke stays that should not */
@@ -1267,7 +1269,7 @@ VPY3D_FAST static void z_line_cam(const int32_t *a, const int32_t *b, int br)
              * centre than the edge itself, and the outline came out in dashes. The untagged
              * neighbour counts only when the stroke is not behind it: a guard wholly behind a
              * wall has nothing but the wall's cells round him (MGS's dock, 2026-10-31) */
-            vis[j] = (uint8_t)(far == 0 || iz >= (float)far * jump || (s_out && iz >= (float)far * keep));
+            vis[j] = (uint8_t)(far == 0 || (!s_zouter && iz >= (float)far * jump) || (s_out && iz >= (float)far * keep));
         }
         any |= vis[j]; all &= vis[j];
     }
@@ -1295,11 +1297,117 @@ VPY3D_FAST static void z_line_cam(const int32_t *a, const int32_t *b, int br)
         j = e;
     }
 }
+/* THE TAGGED SURFACES' OUTLINE, FROM THE DEPTH BUFFER ITSELF (vpy3d_outline_tagged). The cells
+ * the fill marked (vpy3d_set_ztag) and that nothing nearer covers are a mask; its border is
+ * walked cell edge by cell edge, a loop per shape (and per hole in one), simplified
+ * (Douglas-Peucker) and drawn. MGS's soldiers are 30-48 cells wide in a 320x240 buffer, their
+ * arms and rifles 3-4: the depth-jump rule above kept any edge with a cell of background
+ * beside it, and 29-49% of each soldier's cells had one (console, s03d, 2026-12-10). */
+static uint8_t s_om[ZH][ZW];                    /* the mask */
+static uint8_t s_od[(ZH + 1) * (ZW + 1)];       /* each cell corner's border edges going out: bit = direction */
+#define OL_MAX 2048                             /* corners kept of one loop */
+static int16_t s_olx[OL_MAX], s_oly[OL_MAX];
+static uint8_t s_olk[OL_MAX];
+static const int s_odx[4] = { 1, 0, -1, 0 }, s_ody[4] = { 0, 1, 0, -1 };   /* E S W N, y down */
+static void ol_emit(int a, int b, int br)
+{
+    const int64_t ax = (int64_t)s_olx[a] * 2 * s_clip_x / ZW - s_clip_x, ay = s_clip_y - (int64_t)s_oly[a] * 2 * s_clip_y / ZH;
+    const int64_t bx = (int64_t)s_olx[b] * 2 * s_clip_x / ZW - s_clip_x, by = s_clip_y - (int64_t)s_oly[b] * 2 * s_clip_y / ZH;
+    line_screen(ax, ay, bx, by, br);
+}
+/* keep, between corners a and b (b > a, or the loop's end), the farthest one off the chord
+ * when it is farther than tol (squared, cells) */
+static void ol_simplify(int a, int b, int n, float tol2)
+{
+    int st[64][2], sp = 0;
+    st[sp][0] = a; st[sp][1] = b; sp++;
+    while (sp) {
+        sp--;
+        const int i0 = st[sp][0], i1 = st[sp][1];
+        const int j1 = i1 % n;
+        const float x0 = s_olx[i0], y0 = s_oly[i0], dx = s_olx[j1] - x0, dy = s_oly[j1] - y0;
+        const float L2 = dx * dx + dy * dy;
+        float best = 0; int bi = -1;
+        for (int i = i0 + 1; i < i1; i++) {
+            const float px = s_olx[i] - x0, py = s_oly[i] - y0;
+            float d2;
+            if (L2 > 0) { const float c = px * dy - py * dx; d2 = c * c / L2; }
+            else d2 = px * px + py * py;
+            if (d2 > best) { best = d2; bi = i; }
+        }
+        if (bi >= 0 && best > tol2 && sp < 62) {
+            s_olk[bi] = 1;
+            st[sp][0] = i0; st[sp][1] = bi; sp++;
+            st[sp][0] = bi; st[sp][1] = i1; sp++;
+        }
+    }
+}
+int vpy3d_outline_tagged(int br, int tol_q8, int min_edges)
+{
+    int loops = 0;
+    for (int y = 0; y < ZH; y++)
+        for (int x = 0; x < ZW; x++) {
+            const unsigned v = ZB(y, x);
+            s_om[y][x] = (uint8_t)(v && (v & 1u));
+        }
+    memset(s_od, 0, sizeof s_od);
+    const int CW = ZW + 1;
+    for (int y = 0; y < ZH; y++)
+        for (int x = 0; x < ZW; x++) {
+            if (!s_om[y][x]) continue;          /* the shape on the left of every edge */
+            if (y == 0 || !s_om[y - 1][x])      s_od[y * CW + x + 1]       |= 1u << 2;   /* top: W */
+            if (y == ZH - 1 || !s_om[y + 1][x]) s_od[(y + 1) * CW + x]     |= 1u << 0;   /* bottom: E */
+            if (x == 0 || !s_om[y][x - 1])      s_od[y * CW + x]           |= 1u << 1;   /* left: S */
+            if (x == ZW - 1 || !s_om[y][x + 1]) s_od[(y + 1) * CW + x + 1] |= 1u << 3;   /* right: N */
+        }
+    const float tol = (float)tol_q8 / 256.0f;
+    for (int c0 = 0; c0 < CW * (ZH + 1); c0++) {
+        while (s_od[c0]) {
+            int cx = c0 % CW, cy = c0 / CW, d = -1, n = 0, edges = 0;
+            for (int k = 0; k < 4; k++) if (s_od[c0] & (1u << k)) { d = k; break; }
+            int prev = -1;
+            for (;;) {                          /* walk; a corner kept where the direction turns */
+                const int c = cy * CW + cx;
+                if (!s_od[c]) break;
+                if (prev >= 0) {                /* the left turn first: shapes touching corner to corner stay apart */
+                    const int pref[3] = { (prev + 3) & 3, prev, (prev + 1) & 3 };
+                    d = -1;
+                    for (int k = 0; k < 3; k++) if (s_od[c] & (1u << pref[k])) { d = pref[k]; break; }
+                    if (d < 0) break;
+                }
+                s_od[c] &= (uint8_t)~(1u << d);
+                if (d != prev && n < OL_MAX) { s_olx[n] = (int16_t)cx; s_oly[n] = (int16_t)cy; n++; }
+                prev = d;
+                cx += s_odx[d]; cy += s_ody[d];
+                edges++;
+            }
+            if (edges < min_edges || n < 3) continue;     /* a speck */
+            /* the loop's corners, simplified: the first and the one farthest from it anchor it */
+            int far_i = 0; float fd = -1;
+            for (int i = 0; i < n; i++) {
+                const float dx = s_olx[i] - s_olx[0], dy = s_oly[i] - s_oly[0];
+                if (dx * dx + dy * dy > fd) { fd = dx * dx + dy * dy; far_i = i; }
+                s_olk[i] = 0;
+            }
+            s_olk[0] = s_olk[far_i] = 1;
+            ol_simplify(0, far_i, n, tol * tol);
+            ol_simplify(far_i, n, n, tol * tol);
+            int first = 0, last = 0;
+            for (int i = 1; i < n; i++)
+                if (s_olk[i]) { ol_emit(last, i, br); last = i; }
+            ol_emit(last, first, br);
+            loops++;
+        }
+    }
+    return loops;
+}
 #define Z_ON 1
 #else
 void vpy3d_zbuf_clear(void) { }
 void vpy3d_set_zbuf(int mode) { (void)mode; }
 void vpy3d_set_zjump(int32_t q16) { (void)q16; }
+void vpy3d_set_zouter(int on) { (void)on; }
+int vpy3d_outline_tagged(int br, int tol_q8, int min_edges) { (void)br; (void)tol_q8; (void)min_edges; return 0; }
 void vpy3d_set_ztag(int on) { (void)on; }
 #define Z_ON 0
 #endif
