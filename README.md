@@ -90,6 +90,11 @@ in one `.uvp`, installed by the board itself: [docs/uvp.md](docs/uvp.md).
 The calibration screen's STAGE W / H / X / Y, and how to give a game a reference figure taken
 from its own frames: [docs/calibration.md](docs/calibration.md).
 
+## The PiTrex's GPU
+
+The Zero 2's 3D unit as a depth rasteriser for hidden-line removal: building it in, what goes in
+and comes out, and the rules that keep it from hanging: [docs/pitrex-gpu.md](docs/pitrex-gpu.md).
+
 ## Checking it
 
 ```sh
