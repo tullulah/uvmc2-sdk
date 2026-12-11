@@ -679,12 +679,23 @@ static void game_folder(void)
 
 __attribute__((weak)) void uvm2_pitrex_before_core1(void) { }
 
+/* WHERE A START-UP STOPPED BEFORE ITS FIRST REPORT: a step number in uvm2_pitrex_bus.stage
+ * (0x100 + step), readable over the network (wifimem.py ... uvm2_pitrex_bus) while the program
+ * hangs. Programs started from the menu after a game hung here at stage 0 with no report on
+ * the card -- black, the WiFi still answering (2026-12-11) -- so the steps before the first
+ * report are marked one by one. 0 still means: main was never reached. */
+#define EARLY_STEP(n) do { uvm2_pitrex_bus.stage = 0x100u + (n); PITREX_DMB(); } while (0)
 void uvm2_runtime_init(void)
 {
+    EARLY_STEP(1);
     uvm2_pitrex_early();
+    EARLY_STEP(2);
     launch_parameters();
+    EARLY_STEP(3);
     game_folder();
+    EARLY_STEP(4);
     psram_windows();
+    EARLY_STEP(5);
     fault_handlers();
     /* The report BEFORE the first bus access, and again before the first frame: wherever
      * start-up stops, the card says how far it got and what the bus measured. */

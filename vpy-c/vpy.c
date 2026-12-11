@@ -1301,8 +1301,27 @@ int vpy_recording_frames(const unsigned char *rec)
     return rec ? (int)rd_u32(rec) : 0;
 }
 
+/* SMOOTH CHAINS. Where the SDK has uvm2_draw_curve (the UVMC2 and the PiTrex builds over
+ * this repository's SDK) a chain is drawn as ONE smooth stroke through its points instead of
+ * its segments: the beam no longer stands still, lit, at every joint while the next ramp is
+ * set up -- the dots Bad Apple's 14 px strokes were chosen to hide (its README, 2026-11-29).
+ * Drawn at once, not through the stroke buffer, so the frame's budget does not see them.
+ * Elsewhere (the PiTrex SDK, the debug cartridge's BIOS) the weak default below says -1 and
+ * the chain goes the old way. vpy_rec_smooth = 0 turns it off, to compare. */
+__attribute__((weak)) int uvm2_draw_curve(const float *x, const float *y, int n)
+{
+    (void)x; (void)y; (void)n;
+    return -1;
+}
+__attribute__((weak)) void uvm2_draw_intensity(int brightness) { (void)brightness; }
+#ifndef VPY_REC_SMOOTH
+#define VPY_REC_SMOOTH 1
+#endif
+volatile int vpy_rec_smooth = VPY_REC_SMOOTH;
+
 void vpy_draw_recording(const unsigned char *rec, int x, int y, int scale, int frame)
 {
+    static float cx[256], cy[256];
     if (!rec) return;
     int32_t n = (int32_t)rd_u32(rec);
     if (n <= 0) return;
@@ -1317,6 +1336,20 @@ void vpy_draw_recording(const unsigned char *rec, int x, int y, int scale, int f
         int32_t px = rec_q4_clamp((int32_t)x * 16 + (((int32_t)(int8_t)p[0] * scale) >> 3));
         int32_t py = rec_q4_clamp((int32_t)y * 16 + (((int32_t)(int8_t)p[1] * scale) >> 3));
         p += 4;
+        if (vpy_rec_smooth && segs > 0 && br > 0) {
+            /* the same points the segments would join, in device units */
+            const unsigned char *q = p;
+            int32_t qx = px, qy = py;
+            cx[0] = (float)qx / 16.f, cy[0] = (float)qy / 16.f;
+            for (int s = 0; s < segs; s++, q += 2) {
+                qx += rec_q4((int8_t)q[0], scale);
+                qy += rec_q4((int8_t)q[1], scale);
+                cx[s + 1] = (float)qx / 16.f, cy[s + 1] = (float)qy / 16.f;
+            }
+            uvm2_draw_intensity(br > 127 ? 127 : br);
+            if (uvm2_draw_curve(cx, cy, segs + 1) >= 0) { p = q; continue; }
+            vpy_rec_smooth = 0;                    /* no curve on this platform: never again */
+        }
         for (int s = 0; s < segs; s++, p += 2) {
             int32_t nx = px + rec_q4((int8_t)p[0], scale);
             int32_t ny = py + rec_q4((int8_t)p[1], scale);

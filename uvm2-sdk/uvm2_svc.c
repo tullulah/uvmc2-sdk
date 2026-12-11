@@ -72,6 +72,10 @@ enum {
     SYS_SET_COLOR     = 31,
     SYS_MOVE_Q4       = 28,   /* (r0:dx, r1:dy) in 1/16 of a unit: VPy in subunits */
     SYS_DRAW_DELTA_Q4 = 29,   /* (r0:dx, r1:dy) in 1/16 of a unit, lit */
+    /* (r0: path, r1: ox, r2: oy) -> r0: pieces drawn. One smooth path of a .vec as one curve
+     * (uvm2_draw_vec_path), the same number as the debug cartridge's BIOS. 0: not drawn, and
+     * VPy's DRAW_VECTOR then draws the path as strokes (an old runtime answers 0 too). */
+    SYS_DRAW_VEC_CURVE = 40,
 };
 
 /* Input is sampled once per frame in SYS_WAIT_RECAL and cached here: the read
@@ -417,6 +421,9 @@ void uvm2_svc_dispatch(uint32_t *frame)
 
     case SYS_DRAW_DELTA_Q4:
         uvm2_draw_delta_q4((int)(int32_t)r0, (int)(int32_t)r1);
+        break;
+    case SYS_DRAW_VEC_CURVE:
+        frame[0] = (uint32_t)uvm2_draw_vec_path((const uint8_t *)frame[0], (int)frame[1], (int)frame[2]);
         break;
 
     /* ONE RAMP FOR A WHOLE COLLINEAR RUN. The emitter (sdk_rp2350.c flush_frame) has

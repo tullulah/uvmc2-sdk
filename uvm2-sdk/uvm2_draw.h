@@ -208,10 +208,32 @@ void     uvm2_draw_penup(void);
 #define UVM2_CURVE_STEP 4.5f
 int  uvm2_draw_curve(const float *x, const float *y, int n);
 /* Points `step` apart along the polyline, first and last kept, at most `max`. Returns how many. */
+/* One smooth path of a VPy .vec image (its bytes as DRAW_VECTOR walks them), as one curve
+ * at (ox, oy). The pieces drawn, 0 if none. */
+int  uvm2_draw_vec_path(const uint8_t *path, int ox, int oy);
 int  uvm2_curve_resample(const float *x, const float *y, int n, float step,
                          float *ox, float *oy, int max);
 /* X's push per mid-ramp update, DAC units x cycles; 56 closed a circle on a PiTrex. */
 extern volatile float uvm2_curve_kick;
+/* when a curve's end is blanked, cycles from its ramp's end: + later, - earlier */
+extern volatile int32_t uvm2_curve_off;
+/* cycles added to the window X is corrected for: the DAC's slew from Y to X (under test) */
+extern volatile float uvm2_curve_win;
+/* X's correction for its drift with |y| over the window, per cent (under test) */
+extern volatile float uvm2_curve_abs;
+/* the integrators' leak towards the centre, taken back per unit of a piece's position (/100) */
+extern volatile float uvm2_curve_leak_x, uvm2_curve_leak_y;
+/* cycles the Y sample-and-hold is kept connected beyond its write, per curve piece */
+extern volatile uint32_t uvm2_curve_mux;
+/* Fitting a curve to the strokes it meets: cycles added to its last piece, and DAC units added
+ * to every piece's velocity per axis (an integrator zero off the DAC's 0). 0 = as designed. */
+extern volatile int32_t uvm2_curve_tail;
+/* A turn sharper than this (its cosine; 0.707 = 45 degrees) is drawn as a corner: the ramp
+ * runs out there and the next piece starts from the same point, still lit. */
+extern volatile float uvm2_curve_corner;
+extern volatile float uvm2_curve_zero_x, uvm2_curve_zero_y;
+/* Cycles waited after the jump to a curve's start, before it is lit (60). */
+extern volatile uint32_t uvm2_curve_settle;
 /* Pieces whose velocity had to be clipped to the DAC's range: a clipped piece travels less
  * than the corrections count on. Counts up; a game clears it. */
 extern int uvm2_curve_clipped;
