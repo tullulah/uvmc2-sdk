@@ -1303,8 +1303,15 @@ VPY3D_FAST static void z_line_cam(const int32_t *a, const int32_t *b, int br)
  * (Douglas-Peucker) and drawn. MGS's soldiers are 30-48 cells wide in a 320x240 buffer, their
  * arms and rifles 3-4: the depth-jump rule above kept any edge with a cell of background
  * beside it, and 29-49% of each soldier's cells had one (console, s03d, 2026-12-10). */
-static uint8_t s_om[ZH][ZW];                    /* the mask */
-static uint8_t s_od[(ZH + 1) * (ZW + 1)];       /* each cell corner's border edges going out: bit = direction */
+/* The mask is read from the buffer where it is wanted, and the corners' four bits go two to a
+ * byte: kept whole (a byte each, and the mask beside them) they took 150 KB below the
+ * PiTrex's 16 MB, and MGS's "load game" screen then found its heap 20 KB short and hung
+ * (console, 2026-12-10). */
+static inline int om(int y, int x) { const unsigned v = ZB(y, x); return v && (v & 1u); }
+static uint8_t s_od[((ZH + 1) * (ZW + 1) + 1) / 2];   /* each cell corner's border edges going out: bit = direction */
+#define OD(c)        ((unsigned)(s_od[(c) >> 1] >> (((c) & 1) * 4)) & 15u)
+#define OD_SET(c, b) (s_od[(c) >> 1] |= (uint8_t)((b) << (((c) & 1) * 4)))
+#define OD_CLR(c, b) (s_od[(c) >> 1] &= (uint8_t)~((b) << (((c) & 1) * 4)))
 #define OL_MAX 2048                             /* corners kept of one loop */
 static int16_t s_olx[OL_MAX], s_oly[OL_MAX];
 static uint8_t s_olk[OL_MAX];
@@ -1345,37 +1352,32 @@ static void ol_simplify(int a, int b, int n, float tol2)
 int vpy3d_outline_tagged(int br, int tol_q8, int min_edges)
 {
     int loops = 0;
-    for (int y = 0; y < ZH; y++)
-        for (int x = 0; x < ZW; x++) {
-            const unsigned v = ZB(y, x);
-            s_om[y][x] = (uint8_t)(v && (v & 1u));
-        }
     memset(s_od, 0, sizeof s_od);
     const int CW = ZW + 1;
     for (int y = 0; y < ZH; y++)
         for (int x = 0; x < ZW; x++) {
-            if (!s_om[y][x]) continue;          /* the shape on the left of every edge */
-            if (y == 0 || !s_om[y - 1][x])      s_od[y * CW + x + 1]       |= 1u << 2;   /* top: W */
-            if (y == ZH - 1 || !s_om[y + 1][x]) s_od[(y + 1) * CW + x]     |= 1u << 0;   /* bottom: E */
-            if (x == 0 || !s_om[y][x - 1])      s_od[y * CW + x]           |= 1u << 1;   /* left: S */
-            if (x == ZW - 1 || !s_om[y][x + 1]) s_od[(y + 1) * CW + x + 1] |= 1u << 3;   /* right: N */
+            if (!om(y, x)) continue;            /* the shape on the left of every edge */
+            if (y == 0 || !om(y - 1, x))        OD_SET(y * CW + x + 1, 1u << 2);         /* top: W */
+            if (y == ZH - 1 || !om(y + 1, x))   OD_SET((y + 1) * CW + x, 1u << 0);       /* bottom: E */
+            if (x == 0 || !om(y, x - 1))        OD_SET(y * CW + x, 1u << 1);             /* left: S */
+            if (x == ZW - 1 || !om(y, x + 1))   OD_SET((y + 1) * CW + x + 1, 1u << 3);   /* right: N */
         }
     const float tol = (float)tol_q8 / 256.0f;
     for (int c0 = 0; c0 < CW * (ZH + 1); c0++) {
-        while (s_od[c0]) {
+        while (OD(c0)) {
             int cx = c0 % CW, cy = c0 / CW, d = -1, n = 0, edges = 0;
-            for (int k = 0; k < 4; k++) if (s_od[c0] & (1u << k)) { d = k; break; }
+            for (int k = 0; k < 4; k++) if (OD(c0) & (1u << k)) { d = k; break; }
             int prev = -1;
             for (;;) {                          /* walk; a corner kept where the direction turns */
                 const int c = cy * CW + cx;
-                if (!s_od[c]) break;
+                if (!OD(c)) break;
                 if (prev >= 0) {                /* the left turn first: shapes touching corner to corner stay apart */
                     const int pref[3] = { (prev + 3) & 3, prev, (prev + 1) & 3 };
                     d = -1;
-                    for (int k = 0; k < 3; k++) if (s_od[c] & (1u << pref[k])) { d = pref[k]; break; }
+                    for (int k = 0; k < 3; k++) if (OD(c) & (1u << pref[k])) { d = pref[k]; break; }
                     if (d < 0) break;
                 }
-                s_od[c] &= (uint8_t)~(1u << d);
+                OD_CLR(c, 1u << d);
                 if (d != prev && n < OL_MAX) { s_olx[n] = (int16_t)cx; s_oly[n] = (int16_t)cy; n++; }
                 prev = d;
                 cx += s_odx[d]; cy += s_ody[d];
