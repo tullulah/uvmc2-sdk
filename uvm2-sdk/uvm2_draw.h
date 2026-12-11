@@ -192,6 +192,30 @@ int      uvm2_draw_intensity_current(void);
  *  effect if that jump measures zero. See the note on `s_penup_pending`. */
 void     uvm2_draw_penup(void);
 
+/* ── SMOOTH STROKES ───────────────────────────────────────────────────────────────────────
+ * The polyline through n points (x[i], y[i]), device units from the centre, drawn lit as ONE
+ * ramp that never stops: the integrators round its corners, so a curve given as points comes
+ * out as a curve. A circle, an arc, handwriting. The pen jumps (blanked) to the first point,
+ * and the beam is re-zeroed at the end. Returns the pieces drawn.
+ *
+ * Segments are cut into pieces of at most UVM2_CURVE_STEP units, and every piece takes the
+ * same bus time (~17 cycles on a PiTrex), so the beam's speed follows the piece's length: give
+ * it points UVM2_CURVE_STEP apart (uvm2_curve_resample) for an even brightness. Per piece it
+ * is cheaper than a straight stroke, which stops the ramp at every vertex.
+ *
+ * MEASURED ON A PITREX ONLY (uvm2_draw.c says what and how). On the cartridges it has not been
+ * seen on a console. It honours the rotation and the stage, not uvm2_draw_set_scale. */
+#define UVM2_CURVE_STEP 4.5f
+int  uvm2_draw_curve(const float *x, const float *y, int n);
+/* Points `step` apart along the polyline, first and last kept, at most `max`. Returns how many. */
+int  uvm2_curve_resample(const float *x, const float *y, int n, float step,
+                         float *ox, float *oy, int max);
+/* X's push per mid-ramp update, DAC units x cycles; 56 closed a circle on a PiTrex. */
+extern volatile float uvm2_curve_kick;
+/* Pieces whose velocity had to be clipped to the DAC's range: a clipped piece travels less
+ * than the corrections count on. Counts up; a game clears it. */
+extern int uvm2_curve_clipped;
+
 void     uvm2_set_refresh(unsigned hz);
 unsigned uvm2_current_refresh(void);
 /** 1 if the last frame fit inside the period (or if the refresh is free-running). */

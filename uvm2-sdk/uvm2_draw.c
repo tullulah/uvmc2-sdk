@@ -3968,3 +3968,163 @@ const uint8_t *uvm2_last_list(uint32_t *n, uint32_t *which)
     return s_cmds[0];
 #endif
 }
+
+/* ── SMOOTH STROKES: uvm2_draw_curve (see uvm2_draw.h) ───────────────────────────────────
+ *
+ * A polyline drawn as ONE ramp that never stops: each piece's velocity is written while the
+ * previous piece is still moving, so the integrators round every corner. Measured on the
+ * console with a test screen of circles drawn three ways (2026-12-11), on a PiTrex ONLY.
+ *
+ * A PIECE is: ORA=Y, the S&H sampling (MUX), ORB, ORA=X, T1CL, T1CH, and CURVE_WAIT cycles to
+ * the next piece -- before the ramp runs out. Every piece therefore takes the same bus time P
+ * (what those commands cost), and a piece's length IS the beam's speed.
+ *
+ * WHAT A MID-RAMP UPDATE DOES, AND THE CORRECTIONS (each measured on the console):
+ *  - Y switches when the S&H samples, s = sample-to-ORA=X cycles before X does: over piece j
+ *    Y travels  vy'_j (P - s) + vy'_{j+1} s,  which has to be vy_j P. Solved backwards; the
+ *    factor s/(P-s) is ~0.3, so a lookahead of CURVE_LOOK pieces is exact to 1e-5 and no
+ *    array of the whole curve is needed (SRAM is tight on the cartridges).
+ *  - X takes the DAC directly: between ORA=Y and ORA=X (w cycles) it integrates the NEXT
+ *    piece's Y. Over piece j X travels  vx'_j (P - w) + vy'_{j+1} w,  which has to be vx_j P.
+ *  - Each update also pushes X a fixed amount, growing with the number of updates and not with
+ *    speed or size; uvm2_curve_kick takes it back (DAC units x cycles; 56..64 closed a circle
+ *    on the PiTrex by eye). A DAC sign change overshoots ~0.6 V for ~1.7 us, about a third of
+ *    it; the rest is not explained.
+ * With short pieces (~17 cycles) a circle came out round, smooth and closed; with long ones
+ * the same corrections left a notch at every vertex. Hence the fixed, short piece.
+ *
+ * NOT MEASURED ON THE CARTRIDGES, where a bus write costs other cycles (UVM2_CMD_MIN_CYCLES)
+ * and the window is made of bus writes. It ignores uvm2_draw_set_scale (the ramp model's 160,
+ * as vectrex-draw) and honours the rotation and the stage. */
+#define CURVE_SCALE 160.0f     /* vectrex-draw: velocity v for t T1 counts moves v*t/160 units */
+#define CURVE_MUX   0u         /* the S&H's extra sampling: Y was the same size at 0..16 */
+#define CURVE_WAIT  6u         /* cycles after T1CH to the next piece: the ramp never stops */
+#define CURVE_LOOK  10         /* pieces of lookahead for Y's backward solution */
+
+void vx_t1cl_forget(void);                    /* vectrex-draw: T1CL is written here */
+volatile float uvm2_curve_kick = 56.0f;
+int uvm2_curve_clipped;
+
+static uint32_t curve_cost(uint32_t gap)
+{
+    return gap + 1u < UVM2_CMD_MIN_CYCLES ? UVM2_CMD_MIN_CYCLES : gap + 1u;
+}
+static int curve_round(float v) { return (int)(v < 0.f ? v - 0.5f : v + 0.5f); }
+static uint8_t curve_clip(float v)
+{
+    if (v > 127.f || v < -128.f) { uvm2_curve_clipped++; v = v > 0.f ? 127.f : -128.f; }
+    return (uint8_t)curve_round(v);
+}
+
+/* The pieces, one at a time: segment i cut into `cut` equal parts. */
+typedef struct {
+    const float *x, *y; int n;
+    int seg, part, cut;
+    float dx, dy;
+} curve_walk_t;
+static int curve_next(curve_walk_t *w, float *dx, float *dy)
+{
+    while (w->part >= w->cut) {
+        if (++w->seg >= w->n) return 0;
+        const float ex = w->x[w->seg] - w->x[w->seg - 1], ey = w->y[w->seg] - w->y[w->seg - 1];
+        const float len = __builtin_sqrtf(ex * ex + ey * ey);
+        int cut = (int)(len / UVM2_CURVE_STEP);
+        if ((float)cut * UVM2_CURVE_STEP < len) cut++;
+        if (cut < 1) cut = 1;
+        w->cut = cut, w->part = 0, w->dx = ex / (float)cut, w->dy = ey / (float)cut;
+    }
+    w->part++;
+    *dx = w->dx, *dy = w->dy;
+    return 1;
+}
+
+int uvm2_draw_curve(const float *x, const float *y, int n)
+{
+    if (n < 2) return 0;
+    const float w = (float)(curve_cost(0) + curve_cost(CURVE_MUX) + curve_cost(0));   /* ORA=Y..ORA=X */
+    const float s = (float)(curve_cost(CURVE_MUX) + curve_cost(0));                    /* sampled..ORA=X */
+    const float P = w + (float)(curve_cost(0) + curve_cost(0) + curve_cost(CURVE_WAIT));
+    /* units -> DAC velocity for one piece; the stage's gains are the tube's axes, so they
+     * apply after the rotation, as on every other stroke */
+    float gx = CURVE_SCALE / P, gy = CURVE_SCALE / P;
+    if (s_stage_on) gx *= (float)s_stage_wq / 65536.f, gy *= (float)s_stage_hq / 65536.f;
+    const float kick = uvm2_curve_kick;
+
+    /* the pieces ahead, as DAC velocities on the tube's axes: [0] is the one being drawn */
+    float rx[CURVE_LOOK + 1], ry[CURVE_LOOK + 1];
+    int have = 0;
+    curve_walk_t walk = { x, y, n, 0, 0, 0, 0.f, 0.f };
+#define CURVE_PULL(k) do { float a_, b_; if (!curve_next(&walk, &a_, &b_)) break;           \
+        if (s_rotate) { const float t_ = a_; a_ = b_; b_ = -t_; }                            \
+        rx[k] = a_ * gx, ry[k] = b_ * gy; have++; } while (0)
+    while (have <= CURVE_LOOK) { const int before = have; CURVE_PULL(have); if (have == before) break; }
+
+    uvm2_draw_penup();
+    uvm2_draw_move_abs_q4(curve_round(x[0] * 16.f), curve_round(y[0] * 16.f));
+
+    int drawn = 0;
+    while (have > 0) {
+        /* Y for this piece and the next, solved backwards from the furthest piece in the ring.
+         * If the curve's end is in sight its last piece has nobody after it and keeps its own
+         * velocity; otherwise the furthest one is approximated (error (s/(P-s))^CURVE_LOOK). */
+        const int last = have - 1;
+        float yk = last < CURVE_LOOK ? ry[last] : ry[last] * P / (P - s);
+        float y1 = yk;
+        for (int k = last - 1; k >= 0; k--) {
+            if (k == 0) y1 = yk;                    /* piece 1's, before it becomes piece 0's */
+            yk = (ry[k] * P - yk * s) / (P - s);
+        }
+        const float y0 = yk;
+        /* X: the window carries the next piece's Y; and the kick. The last has no window. */
+        const float x0 = have > 1 ? (rx[0] * P - y1 * w + kick) / (P - w) : rx[0];
+
+        uvm2_emit_raw(UVM2_VIA_PORTA, curve_clip(y0), 0);
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x00u, CURVE_MUX);           /* mux on: the S&H follows */
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x01u, 0);                   /* mux off: Y held */
+        uvm2_emit_raw(UVM2_VIA_PORTA, curve_clip(x0), 0);          /* X takes the DAC directly */
+        /* every piece's ramp is restarted before it runs out, except the last one's: that one
+         * gets T1 = one piece, so it is no longer than the others */
+        const uint32_t t1 = have == 1 ? (uint32_t)P : 255u;
+        uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
+        if (drawn == 0) {
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, 1);
+            if (BEAM_VIA_SR) uvm2_emit_raw(UVM2_VIA_SR, 0xFFu, CURVE_WAIT - 3u);
+            else             uvm2_emit_raw(UVM2_VIA_PCR, 0xEEu, CURVE_WAIT - 3u);
+        } else {
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, CURVE_WAIT);
+        }
+        drawn++;
+        for (int k = 0; k < have - 1; k++) rx[k] = rx[k + 1], ry[k] = ry[k + 1];
+        have--;
+        CURVE_PULL(have);
+    }
+#undef CURVE_PULL
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x01u, (uint32_t)P);             /* let the last piece finish */
+    if (BEAM_VIA_SR) uvm2_emit_raw(UVM2_VIA_SR, 0x00u, 4);
+    else             uvm2_emit_raw(UVM2_VIA_PCR, 0xCEu, 4);
+    vx_t1cl_forget();
+    uvm2_draw_invalidate();          /* the DAC and the S&H are not what the SDK last left */
+    uvm2_draw_reset();               /* the curve ended where the SDK does not know: re-zero */
+    return drawn;
+}
+
+int uvm2_curve_resample(const float *x, const float *y, int n, float step,
+                        float *ox, float *oy, int max)
+{
+    if (n <= 0 || max <= 0) return 0;
+    int m = 0;
+    ox[m] = x[0], oy[m] = y[0], m++;
+    float carry = 0.f;                          /* distance walked since the last point out */
+    for (int i = 1; i < n && m < max; i++) {
+        const float dx = x[i] - x[i - 1], dy = y[i] - y[i - 1];
+        const float d = __builtin_sqrtf(dx * dx + dy * dy);
+        float t = step - carry;
+        while (t <= d && m < max) {
+            ox[m] = x[i - 1] + dx * t / d, oy[m] = y[i - 1] + dy * t / d, m++;
+            t += step;
+        }
+        carry = d - (t - step);
+    }
+    if (m < max && carry > 0.25f * step) ox[m] = x[n - 1], oy[m] = y[n - 1], m++;
+    return m;
+}
