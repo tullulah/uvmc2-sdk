@@ -217,8 +217,23 @@ int  uvm2_curve_resample(const float *x, const float *y, int n, float step,
 extern volatile float uvm2_curve_kick;
 /* when a curve's end is blanked, cycles from its ramp's end: + later, - earlier */
 extern volatile int32_t uvm2_curve_off;
+/* per cent added to every X velocity of a curve (under test) */
+extern volatile float uvm2_curve_xgain;
+/* cycles the beam is lit before a curve's first ramp starts (0: after it, as before; under test) */
+extern volatile int32_t uvm2_curve_lead;
+/* a curve longer than this (units) is drawn in pieces of about this length, each its own exact
+ * jump; 0 = one curve however long (under test) */
+extern volatile float uvm2_curve_max_len;
 /* cycles added to the window X is corrected for: the DAC's slew from Y to X (under test) */
 extern volatile float uvm2_curve_win;
+/* under test: the kick along the piece's X (1) or always +X (0); and how much of the window's
+ * compensation goes ahead of it (1, as before) or after it (0) */
+extern volatile int32_t uvm2_curve_kick_dir;
+extern volatile float uvm2_curve_wsplit;
+/* under test: 1 = a steep first/last piece changes piece as at a corner (no window leak) */
+extern volatile int32_t uvm2_curve_end_stop;
+/* under test: 1 = LEAK X weighed by the piece's share along X */
+extern volatile int32_t uvm2_curve_leak_dir;
 /* X's correction for its drift with |y| over the window, per cent (under test) */
 extern volatile float uvm2_curve_abs;
 /* the integrators' leak towards the centre, taken back per unit of a piece's position (/100) */
@@ -278,6 +293,10 @@ void uvm2_frame_begin(void);
 
 /* One raw command into the list. Measurement benches only — see uvm2_draw.c. */
 void uvm2_emit_raw(uint32_t reg, uint32_t data, uint32_t gap);
+/* blank the beam where it is, keeping the SDK's beam state right */
+void uvm2_draw_blank(void);
+/* the beam blanked and held where it is for about `cycles` bus cycles (a scope's plateau) */
+void uvm2_draw_dwell(uint32_t cycles);
 uint32_t uvm2_list_cycles(void);
 /* Commands queued so far in the list being built. Measurement benches only. */
 uint32_t uvm2_list_commands(void);
