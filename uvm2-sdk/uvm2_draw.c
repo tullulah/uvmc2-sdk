@@ -4051,7 +4051,8 @@ volatile float uvm2_curve_kick = UVM2_CURVE_KICK;
  * Under test. */
 volatile int32_t uvm2_curve_kick_dir;
 #ifdef UVM2_PITREX
-#  define UVM2_CURVE_CROSS 0.84f   /* the second console, 2026-12-15: see below */
+#  define UVM2_CURVE_CROSS 0.80f   /* the second console, 2026-12-15, with xgain 2.6 and xneg
+                                    * 4.6: see below and uvm2_curve_xneg */
 #else                              /* the UVMC2: not measured */
 #  define UVM2_CURVE_CROSS 0.f
 #endif
@@ -4062,6 +4063,12 @@ volatile int32_t uvm2_curve_kick_dir;
  * -0.5 and +1.6 units (0.84: -0.9, -1.5, -1.6); with the last piece corrected too
  * (uvm2_curve_cross_end), 0.84 closed a circle of radius 30 in X to within 0.4 starting up, left
  * or down (scope at 200 mV/div, the curve against its own start), and ENCAJE's tunnel by eye. */
+/* 0.84 was a fit of three things at once: this loss, X's gain short by 2.6% (uvm2_curve_xgain)
+ * and negative codes moving 4.6% more than positive ones (uvm2_curve_xneg) -- why closed figures
+ * wanted 0.84 to 0.86 and a straight leftward move 0.89. curvecal's straight curves (cc_line, CROSS
+ * 0, 2026-12-15) lost 0.19 units a crossing per copy (4 a frame: ~0.75) whatever the codes: Y 0,
+ * +-10 or +-17. With the gains taken out, 0.80 closed ENCAJE's rectangle to +0.1 and its stadium to
+ * +0.1..+0.7; tunnel rings of three sizes +1.1..+1.6 (an end effect, open). */
 volatile float uvm2_curve_cross = UVM2_CURVE_CROSS;
 /* 1: the pieces whose ramp runs out (a curve's last, a corner's) are corrected too, on their own
  * Y to X crossing. Left out on 2026-12-14, when the crossings were still counted before the
@@ -4115,6 +4122,26 @@ volatile int32_t uvm2_curve_off = UVM2_CURVE_OFF;
  * 140-unit dome ended past the corner it should meet by ~4% of its width, right where -4% put it;
  * the cloth's whole rows stuck out on the right the same way. And lit 12 cycles ahead the curves'
  * starts lost no units (the gaps between a cloth's pieces, a rope's dashes). Elsewhere 0, unmeasured. */
+/* uvm2_curve_xneg: per cent more that a NEGATIVE value on the DAC moves X than a positive one of
+ * the same size, in a curve. Under test (2026-12-15): curvecal's straight 60-unit curves with no
+ * crossing came out 59.3-60.5 rightward and 62.2-62.8 leftward (CROSS 0, xgain 2.6), the excess
+ * following the sum of the codes rather than the number of pieces; the strokes went 60.2-60.5 both
+ * ways. A negative code c is taken to move c * (1 + xneg / 100), the window's Y included. */
+#ifdef UVM2_PITREX
+volatile float uvm2_curve_xneg = 4.6f;   /* the second console: curvecal's lines with no crossing,
+                                          * and the fit of 11 lines' travel against what the DAC
+                                          * held (positive 0.00949, negative 0.00993 units a code
+                                          * cycle) */
+#else
+volatile float uvm2_curve_xneg;
+#endif
+/* uvm2_curve_cross_dir 1: only a change from a negative code to a positive one loses, by twice
+ * uvm2_curve_cross. Scope on PA7 against ~P7 (IC301 pin 5), 2026-12-15: Q303 turns on in ~30 ns
+ * after PA7 rises, and turns off ~0.6-0.7 us after PA7 falls (storage, then the 4.7k pull-up):
+ * the DAC keeps a negative sign bit that long when a code goes negative -> positive. Inside a
+ * curve every crossing piece has one change each way, so counting both at half is the same; at a
+ * curve's ends, where a piece has only one change, it is not. Under test. */
+volatile int32_t uvm2_curve_cross_dir;
 #ifdef UVM2_PITREX
 /* -4 was the camera's (the dome's end on the corner); the scope says -7.5: on IC303's X output,
  * curvecal's 60-unit move as a stroke and as a curve, 4 copies a frame, 2-3 captures each: at -4
@@ -4122,7 +4149,10 @@ volatile int32_t uvm2_curve_off = UVM2_CURVE_OFF;
  * vs 116.8, noise +-1). Y, with no correction, came out +1.5% (117.5 vs 116), 2026-12-13. */
 /* and -9 once OFF went to +12 (a later blank lets the last piece run longer): the curve's
  * arrival 76.0 against the stroke's 74.0-74.5 at -7.5, 74.0 at -9 (same rig, 2026-12-13). */
-volatile float uvm2_curve_xgain = 0.f;   /* -9 until 2026-12-14: it was taking back the zero
+/* 2.6 (2026-12-15): curvecal's straight rightward curves, no crossing, against the same move as
+ * strokes (60.2-60.5 for 60): 19.08/38.56/58.65/96.97 for 20/40/60/100 -- 0.4 units at the ends and
+ * 2.6% of the length; at 2.6, 19.56 and 99.52. */
+volatile float uvm2_curve_xgain = 2.6f;   /* -9 until 2026-12-14: it was taking back the zero
                                           * crossings' loss on a rightward move only (the scope: X
                                           * and Y come out at the same scale, ~88 DAC x cycles a unit) */
 volatile int32_t uvm2_curve_lead = 12;
@@ -4473,8 +4503,9 @@ static int curve_draw_one(const float *x, const float *y, int n)
         }
         /* the window ahead (this piece's ramp still running while the next Y loads) and the one
          * behind (this piece's own Y, loaded while the piece before still ramped) */
-        const float ahead = !run_end ? y1 * (w + uvm2_curve_win) : 0.f;
-        const float behind = !prev_run_end ? y0 * (w + uvm2_curve_win) : 0.f;
+        const float gn = 1.f + uvm2_curve_xneg * 0.01f;   /* a negative value's pull on X */
+        const float ahead = !run_end ? y1 * (y1 < 0.f ? gn : 1.f) * (w + uvm2_curve_win) : 0.f;
+        const float behind = !prev_run_end ? y0 * (y0 < 0.f ? gn : 1.f) * (w + uvm2_curve_win) : 0.f;
         float x0 = !run_end
             ? (rx[0] * P - f * ahead - (1.f - f) * behind + kx
                + uvm2_curve_abs * 0.01f * __builtin_fabsf(y1) * w) / (P - w)
@@ -4514,27 +4545,32 @@ static int curve_draw_one(const float *x, const float *y, int n)
         const uint8_t yc = curve_clip(yw);
         uint8_t xc = curve_clip(xw);
         float xgot = (float)(int8_t)xc;   /* the X the piece really moves, in codes */
-        if (cross_on) {
+        const int pick = cross_on || gn != 1.f;
+        if (pick) {
             /* the code whose own crossings leave it nearest the X asked for: a code c moves
              * c - k * lc, k its crossings (0, 1 or 2) with this Y and the next one. Searched
              * from the code asked for up to two corrections above it, and one either side. */
             /* a loss, in codes: X on the DAC P - w (P when the ramp runs out after it) */
-            const float lc = uvm2_curve_cross * scale / (run_end ? P : P - w);
+            const float lc = cross_on ? uvm2_curve_cross * scale / (run_end ? P : P - w) : 0.f;
             /* after a piece whose ramp runs out nothing comes that counts: its own Y to X only */
             const int yn = (int8_t)yc < 0, y1n = y1 < -0.5f;
-            const int lo = (int)curve_round(xw) - 1, hi = (int)curve_round(xw + 2.f * lc) + 1;
+            const float lo_ = xw < 0.f ? xw : xw / gn, hi_ = xw + 2.f * lc;
+            const int lo = (int)curve_round(lo_ < xw / gn ? lo_ : xw / gn) - 1;
+            const int hi = (int)curve_round(hi_ > hi_ / gn ? hi_ : hi_ / gn) + 1;
             float best = 1e9f;
             for (int c = lo; c <= hi; c++) {
                 if (c < -128 || c > 127) continue;
-                const int k = ((c < 0) != yn) + (run_end ? 0 : ((c < 0) != y1n));
-                const float got = (float)c - (float)k * lc, e = __builtin_fabsf(got - xw);
+                const int k = uvm2_curve_cross_dir
+                    ? 2 * ((yn && c >= 0) + (run_end ? 0 : (c < 0 && !y1n)))
+                    : ((c < 0) != yn) + (run_end ? 0 : ((c < 0) != y1n));
+                const float got = (float)c * (c < 0 ? gn : 1.f) - (float)k * lc, e = __builtin_fabsf(got - xw);
                 if (e < best) { best = e; xc = (uint8_t)(int8_t)c; xgot = got; }
             }
         }
         if (uvm2_curve_dither) {
             /* only the rounding: a value the DAC cannot reach (clipped) is not carried on */
             const float ry = yw - (float)(int8_t)yc;
-            const float rx = cross_on ? xw - xgot : xw - (float)(int8_t)xc;
+            const float rx = pick ? xw - xgot : xw - (float)(int8_t)xc;
             dith_y = (ry > 0.5f ? 0.5f : ry < -0.5f ? -0.5f : ry) * ty;
             /* X's carry is wider where the crossings are corrected: near zero no code moves
              * what was asked -- with Y positive, 0 moves 0 and -1 crosses twice and moves
