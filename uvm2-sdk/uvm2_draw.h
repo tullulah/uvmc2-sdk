@@ -236,6 +236,14 @@ extern volatile int32_t uvm2_curve_end_stop;
 extern volatile int32_t uvm2_curve_leak_dir;
 /* X's correction for its drift with |y| over the window, per cent (under test) */
 extern volatile float uvm2_curve_abs;
+/* units of X lost, towards -X, each time a curve's DAC code changes sign inside a piece; measured
+ * per console with hardware/pitrex/curvecal's bend (tools/cruce.py). 0 = no correction. */
+extern volatile float uvm2_curve_cross;
+/* 1 (the default): a curve cut into pieces of equal length along each run between corners;
+ * 0: each segment cut on its own */
+extern volatile int32_t uvm2_curve_even;
+/* 1 (the default): a curve piece's rounding to a whole DAC code is carried into the next piece */
+extern volatile int32_t uvm2_curve_dither;
 /* the integrators' leak towards the centre, taken back per unit of a piece's position (/100) */
 extern volatile float uvm2_curve_leak_x, uvm2_curve_leak_y;
 /* cycles the Y sample-and-hold is kept connected beyond its write, per curve piece */

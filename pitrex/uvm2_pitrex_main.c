@@ -750,9 +750,44 @@ void uvm2_runtime_init(void)
 #endif
 }
 
+/* EVERY DATA CACHE LEVEL CLEANED AND INVALIDATED, before the program touches its own state.
+ * A program started by the menu found its zeroed variables holding the values of the one before
+ * it: knobs left on in a previous run came back on (a curve's Y sampled 32 cycles instead of 0,
+ * a figure drawn in pieces), and a value poked over the network survived a relaunch (ENCAJE on
+ * the PiTrex, 2026-12-14). The entry clears .bss with the MMU off, straight into RAM; the
+ * baremetal tree's mmu_enable then invalidates the L1 only (invalidate_data_cache_l1_only), so
+ * the shared L2 still held the previous program's lines for those addresses and reads hit them.
+ * Clean + invalidate by set/way on every level: what this start already wrote (dirty) reaches
+ * RAM, the stale lines (clean: the menu cleaned them before the jump) are dropped. */
+static void pitrex_dcache_clean_invalidate_all(void)
+{
+#if defined(__ARM_ARCH) && __ARM_ARCH >= 7
+    uint32_t clidr;
+    __asm volatile("mrc p15, 1, %0, c0, c0, 1" : "=r"(clidr));
+    const uint32_t loc = (clidr >> 24) & 7u;
+    for (uint32_t level = 0; level < loc; level++) {
+        if (((clidr >> (level * 3u)) & 7u) < 2u) continue;          /* no data cache here */
+        __asm volatile("mcr p15, 2, %0, c0, c0, 0" : : "r"(level << 1));   /* CSSELR */
+        __asm volatile("isb");
+        uint32_t ccsidr;
+        __asm volatile("mrc p15, 1, %0, c0, c0, 0" : "=r"(ccsidr));
+        const uint32_t line = (ccsidr & 7u) + 4u;
+        const uint32_t ways = (ccsidr >> 3) & 0x3FFu, sets = (ccsidr >> 13) & 0x7FFFu;
+        const uint32_t wshift = ways ? (uint32_t)__builtin_clz(ways) : 0u;
+        for (uint32_t s = 0; s <= sets; s++)
+            for (uint32_t w = 0; w <= ways; w++)
+                __asm volatile("mcr p15, 0, %0, c7, c14, 2"            /* DCCISW */
+                               : : "r"((level << 1) | (s << line) | (ways ? (w << wshift) : 0u)));
+    }
+    __asm volatile("dsb");
+    __asm volatile("isb");
+#endif
+}
+
 int main(int argc, char *argv[])
 {
     (void)argc; (void)argv;
+    pitrex_dcache_clean_invalidate_all();
     uvm2_runtime_init();
     return uvm2_game_main();
 }

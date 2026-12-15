@@ -4033,7 +4033,12 @@ void vx_t1cl_forget(void);                    /* vectrex-draw: T1CL is written h
  * meets, in the emulator (which has no such push) and on the console (2026-12-11). 0 there. */
 #ifndef UVM2_CURVE_KICK
 #  ifdef UVM2_PITREX
-#    define UVM2_CURVE_KICK 57.0f    /* with WIN 0.4, ABS 14 and LEAK 21 (was 68 before LEAK): */    /* examples/encaje on the PiTrex, 2026-12-11, drawn from VPy's .vec: its chains closed (76 by hand-made chains; ZERO X 6 with 76 closed them too) */
+#    define UVM2_CURVE_KICK 0.f      /* 0 since uvm2_curve_cross (2026-12-14): the "fixed push" was
+                                       * the DAC's zero crossing, which does not follow the piece --
+                                       * 57 (with WIN, ABS, LEAK and an X gain) fitted figures drawn
+                                       * one way round and broke them drawn the other, and all of it
+                                       * was measured before the .bss fix (uvm2_pitrex_main.c) with
+                                       * knobs left on from earlier runs */
 #  else            /* the UVMC2, with a camera on examples/encaje (2026-12-11); the debug
                     * cartridge (UVM2_BIOS) takes the same until it is measured */
 #    define UVM2_CURVE_KICK 32.0f
@@ -4045,6 +4050,16 @@ volatile float uvm2_curve_kick = UVM2_CURVE_KICK;
  * vertical leg that pushed the beam ~0.6 units right (curvecal's list, integrated, 2026-12-13).
  * Under test. */
 volatile int32_t uvm2_curve_kick_dir;
+#ifdef UVM2_PITREX
+#  define UVM2_CURVE_CROSS 0.84f   /* the second console, 2026-12-14 (curve_draw_one says how) */
+#else                              /* the UVMC2: not measured */
+#  define UVM2_CURVE_CROSS 0.f
+#endif
+/* uvm2_curve_cross: units of X lost, towards -X, each time a curve's DAC code changes sign inside
+ * a piece (see curve_draw_one). Measured per console with curvecal's bend (tools/cruce.py). */
+volatile float uvm2_curve_cross = UVM2_CURVE_CROSS;
+/* 1: each piece's rounding to a whole DAC code is carried into the next (curve_draw_one) */
+volatile int32_t uvm2_curve_dither = 1;
 /* 1: LEAK X weighed by the piece's share along X -- all of it on a horizontal piece, none on a
  * vertical one. 0: on every piece by its position alone. A curve's last leg, vertical at x = 60,
  * leaned ~4 degrees right while a stroke's beside it stood straight (curvecal, 2026-12-13): the
@@ -4090,7 +4105,9 @@ volatile int32_t uvm2_curve_off = UVM2_CURVE_OFF;
  * vs 116.8, noise +-1). Y, with no correction, came out +1.5% (117.5 vs 116), 2026-12-13. */
 /* and -9 once OFF went to +12 (a later blank lets the last piece run longer): the curve's
  * arrival 76.0 against the stroke's 74.0-74.5 at -7.5, 74.0 at -9 (same rig, 2026-12-13). */
-volatile float uvm2_curve_xgain = -9.f;
+volatile float uvm2_curve_xgain = 0.f;   /* -9 until 2026-12-14: it was taking back the zero
+                                          * crossings' loss on a rightward move only (the scope: X
+                                          * and Y come out at the same scale, ~88 DAC x cycles a unit) */
 volatile int32_t uvm2_curve_lead = 12;
 #else
 volatile float uvm2_curve_xgain;     /* per cent added to a curve's X velocities */
@@ -4101,10 +4118,10 @@ volatile int32_t uvm2_curve_lead;    /* cycles the beam is lit before a curve's 
  * PiTrex: its horizontals parallel, its verticals leaning opposite ways -- X moving in step
  * with Y's velocity, which is what this term takes back if w falls short. Under test. */
 #ifdef UVM2_PITREX   /* measured with a camera on ENCAJE's rectangle (hardware/camera, 2026-12-11) */
-#  define UVM2_CURVE_WIN 1.5f   /* was 0.4 (camera, ENCAJE); 1.5 on the scope: a curve's vertical
-                                  * leg kept its X with 1.5 and ran ~1 unit left with 0.4
-                                  * (curvecal, IC303's X output, 2026-12-13) */
-#  define UVM2_CURVE_ABS 14.f
+#  define UVM2_CURVE_WIN 0.f    /* 1.5 and ABS 14 until 2026-12-14: both took back the zero
+                                  * crossings' loss through |y| or y (a vertical leg crosses on
+                                  * every piece) -- right in one direction, wrong in the other */
+#  define UVM2_CURVE_ABS 0.f
 #else                /* the UVMC2 (2026-12-11; the debug cartridge: the same, not measured) */
 #  define UVM2_CURVE_WIN 0.3f
 #  define UVM2_CURVE_ABS 12.f
@@ -4123,7 +4140,8 @@ volatile float uvm2_curve_abs = UVM2_CURVE_ABS;
  * ~44, the gorila at the centre at ~56, the rounded rectangle at x ~ +45 at ~66: 57 + 0.21 x --
  * and a diamond out at x 5..115 came out squeezed in X on its far side only. */
 #ifdef UVM2_PITREX
-#  define UVM2_CURVE_LEAK_X 21.f
+#  define UVM2_CURVE_LEAK_X 0.f   /* 21 until 2026-12-14, fitted with a camera with the knobs above
+                                   * (and stale memory); with uvm2_curve_cross the dome needed none */
 #  define UVM2_CURVE_LEAK_Y 0.f
 #else                /* the UVMC2 (2026-12-11; the debug cartridge: the same, not measured) */
 #  define UVM2_CURVE_LEAK_X 5.f
@@ -4139,8 +4157,11 @@ volatile float uvm2_curve_leak_y = UVM2_CURVE_LEAK_Y;
  * before that. On ENCAJE's wave (one such piece at its end) the joint to the stroke after it
  * opened at -3 and -2 and closed at -1 (camera, 2026-12-13). curvecal's 5-unit leg (two such
  * pieces) wanted -3 on the scope, ~0.5 units long at -1: not the general case. */
+/* -3 since 2026-12-15: with uvm2_curve_cross and memory that starts clean, ENCAJE's calibration
+ * dome ended on its corner at -3 (69.0 against 69.1 for the same dome as strokes) and past it at
+ * -1. The -1 above was fitted with the old knobs and stale memory: the wave's joint to re-check. */
 #ifdef UVM2_PITREX
-volatile int32_t uvm2_curve_tail = -1;
+volatile int32_t uvm2_curve_tail = -3;
 #else
 volatile int32_t uvm2_curve_tail;
 #endif
@@ -4203,14 +4224,81 @@ typedef struct {
     const float *x, *y; int n;
     int seg, part, cut, corner;
     float dx, dy;
+    /* uvm2_curve_even: where the walk is (on the segment from point i to i+1, t units along
+     * it), where the run ends (a corner or the last point), its pieces left and their length */
+    int i, rend, left, rcorner;
+    float t, step;
 } curve_walk_t;
 /* CORNERS. Where the polyline turns more than this at a point -- the cosine of the turn, so
  * 0.707 = 45 degrees -- the ramp is let run out exactly there and the next piece starts a new
  * one from the same point, the beam still lit: a corner, the way the SDK's own strokes make
  * one, with no re-zero and no jump. A line meeting a curve at an angle stays an angle. */
 volatile float uvm2_curve_corner = 0.707f;
+/* uvm2_curve_even 1: pieces of EQUAL length along each run between corners, cut out of the
+ * polyline wherever they fall. 0: each segment cut on its own, as at first. A segment cut on its
+ * own makes its pieces as long as its length allows: a .vec arch whose points are ~5 units
+ * apart came out as pieces of 2.6, 2.6, 2.4, 2.4, 4.4, 4.2... -- every piece takes the same
+ * time, so the beam's speed jumped from one to the next, and with it the weight of every
+ * per-piece correction; the dome beside it, its points ~16 apart, had pieces all ~4 units and
+ * came out right where the small arches did not (PiTrex, 2026-12-15). */
+volatile int32_t uvm2_curve_even = 1;
+
+static float curve_seglen(const curve_walk_t *w, int i)
+{
+    const float ex = w->x[i + 1] - w->x[i], ey = w->y[i + 1] - w->y[i];
+    return __builtin_sqrtf(ex * ex + ey * ey);
+}
+/* does the polyline turn sharply at point k (between segments k-1 and k)? */
+static int curve_turns_at(const curve_walk_t *w, int k)
+{
+    if (k <= 0 || k >= w->n - 1) return 0;
+    const float ex = w->x[k] - w->x[k - 1], ey = w->y[k] - w->y[k - 1];
+    const float fx = w->x[k + 1] - w->x[k], fy = w->y[k + 1] - w->y[k];
+    const float el = __builtin_sqrtf(ex * ex + ey * ey), fl = __builtin_sqrtf(fx * fx + fy * fy);
+    return el > 1e-3f && fl > 1e-3f && (ex * fx + ey * fy) / (el * fl) < uvm2_curve_corner;
+}
+static int curve_next_even(curve_walk_t *w, float *dx, float *dy, int *corner, float *mx, float *my)
+{
+    if (w->left == 0) {                         /* a new run, from point w->i (t = 0) */
+        if (w->i >= w->n - 1) return 0;
+        int k = w->i + 1;
+        while (k < w->n - 1 && !curve_turns_at(w, k)) k++;
+        float len = 0.f;
+        for (int j = w->i; j < k; j++) len += curve_seglen(w, j);
+        int cnt = (int)(len / UVM2_CURVE_STEP);
+        if ((float)cnt * UVM2_CURVE_STEP < len) cnt++;
+        if (cnt < 1) cnt = 1;
+        w->rend = k, w->left = cnt, w->step = len / (float)cnt, w->rcorner = k < w->n - 1, w->t = 0.f;
+    }
+    /* from here ... */
+    const float sl0 = curve_seglen(w, w->i);
+    const float ox = w->x[w->i] + (sl0 > 1e-6f ? (w->x[w->i + 1] - w->x[w->i]) * w->t / sl0 : 0.f);
+    const float oy = w->y[w->i] + (sl0 > 1e-6f ? (w->y[w->i + 1] - w->y[w->i]) * w->t / sl0 : 0.f);
+    float nx, ny;
+    if (w->left == 1) {                         /* ... to the run's end, exactly */
+        w->i = w->rend, w->t = 0.f;
+        nx = w->x[w->i], ny = w->y[w->i];
+    } else {                                    /* ... one step along the polyline */
+        float rem = w->step;
+        for (;;) {
+            const float sl = curve_seglen(w, w->i);
+            if (w->t + rem < sl || w->i + 1 >= w->rend) { w->t += rem; break; }
+            rem -= sl - w->t, w->i++, w->t = 0.f;
+        }
+        const float sl = curve_seglen(w, w->i);
+        nx = w->x[w->i] + (sl > 1e-6f ? (w->x[w->i + 1] - w->x[w->i]) * w->t / sl : 0.f);
+        ny = w->y[w->i] + (sl > 1e-6f ? (w->y[w->i + 1] - w->y[w->i]) * w->t / sl : 0.f);
+    }
+    *dx = nx - ox, *dy = ny - oy;
+    *mx = (ox + nx) * 0.5f, *my = (oy + ny) * 0.5f;
+    *corner = w->left == 1 && w->rcorner;
+    w->left--;
+    return 1;
+}
+
 static int curve_next(curve_walk_t *w, float *dx, float *dy, int *corner, float *mx, float *my)
 {
+    if (uvm2_curve_even) return curve_next_even(w, dx, dy, corner, mx, my);
     while (w->part >= w->cut) {
         if (++w->seg >= w->n) return 0;
         const float ex = w->x[w->seg] - w->x[w->seg - 1], ey = w->y[w->seg] - w->y[w->seg - 1];
@@ -4288,7 +4376,7 @@ static int curve_draw_one(const float *x, const float *y, int n)
     float rx[CURVE_LOOK + 1], ry[CURVE_LOOK + 1];
     int rc[CURVE_LOOK + 1];                   /* 1: the piece ends at a corner (its ramp runs out) */
     int have = 0;
-    curve_walk_t walk = { x, y, n, 0, 0, 0, 0, 0.f, 0.f };
+    curve_walk_t walk = { x, y, n, 0, 0, 0, 0, 0.f, 0.f, 0, 0, 0, 0, 0.f, 0.f };
 #define CURVE_PULL(k) do { float a_, b_, m_, n_; int c_;                                    \
         if (!curve_next(&walk, &a_, &b_, &c_, &m_, &n_)) break;                              \
         if (s_rotate) { float t_ = a_; a_ = b_; b_ = -t_; t_ = m_; m_ = n_; n_ = -t_; }      \
@@ -4316,6 +4404,7 @@ static int curve_draw_one(const float *x, const float *y, int n)
     if (uvm2_curve_settle) uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, uvm2_curve_settle);
 
     int drawn = 0;
+    float dith_x = 0.f, dith_y = 0.f;   /* the rounding carried to the next piece (uvm2_curve_dither) */
     int prev_run_end = 1;            /* the piece before ran its ramp out: its window was dark */
     while (have > 0) {
         /* Y for this piece and the next, solved backwards from the furthest piece in the ring.
@@ -4356,20 +4445,62 @@ static int curve_draw_one(const float *x, const float *y, int n)
          * behind (this piece's own Y, loaded while the piece before still ramped) */
         const float ahead = !run_end ? y1 * (w + uvm2_curve_win) : 0.f;
         const float behind = !prev_run_end ? y0 * (w + uvm2_curve_win) : 0.f;
-        const float x0 = !run_end
+        float x0 = !run_end
             ? (rx[0] * P - f * ahead - (1.f - f) * behind + kx
                + uvm2_curve_abs * 0.01f * __builtin_fabsf(y1) * w) / (P - w)
             : (rx[0] * P - (1.f - f) * behind * P / (P + (float)uvm2_curve_tail + 1.5f)) / P;
+        /* the crossings are the DAC CODE's sign bit: X's value as it will be written (a vertical
+         * piece's X is the window's compensation alone, of the sign opposite to its Y) against the
+         * Y before it and the Y after it (none after a piece whose ramp runs out). 0 counts with
+         * the positives: a horizontal leftward piece, Y 0x00 then X 0xD2, crossed every time
+         * (it overshot ~20 units in 80) while a rightward one, 0x00 then 0x2E, did not. */
+        if (uvm2_curve_cross != 0.f) {
+            /* THE DAC CROSSING ZERO. Each time the code written to the DAC changes sign inside
+             * a piece -- this piece's Y to its X, its X to the next Y -- X loses uvm2_curve_cross
+             * units towards -X, whichever way the beam is going and nearly whatever the two codes
+             * are. Given back here in the units a velocity is made of: a piece moves rx * P / scale
+             * units, so a loss of L units is L * scale DAC x cycles, spread over the cycles X is
+             * on the DAC. Measured on the PiTrex (scope on IC303, 2026-12-14): curvecal's bend
+             * lost ~0.9 units a crossing on its crossing half; ENCAJE's dome came out right BOTH
+             * ways round at 106 / 126 = 0.84 (DRAW_SCALE 126). Corrections that followed the
+             * velocity instead (an X gain, ABS, a kick) fitted one direction and broke the other:
+             * the loss does not turn round with the beam. */
+            /* NOT on a piece whose ramp runs out (the curve's last ones, a corner's): corrected
+             * too, the dome's end ran 2.6 units past its corner along X; left alone it arrived
+             * within 0.2 (scope against the same dome drawn with strokes, 2026-12-14). */
+            if (!run_end) {
+                const int nx = x0 < -0.5f;
+                const int cross = (nx != (y0 < -0.5f))          /* this piece's Y, then its X */
+                                + (nx != (y1 < -0.5f));         /* its X, then the next Y */
+                x0 += (float)cross * uvm2_curve_cross * scale / (P - w);   /* X on the DAC P - w */
+            }
+        }
         prev_run_end = run_end;
 
-        uvm2_emit_raw(UVM2_VIA_PORTA, curve_clip(y0 + uvm2_curve_zero_y), 0);
+        /* THE ROUNDING CARRIED (uvm2_curve_dither): a piece's velocity is a float and the DAC
+         * takes whole codes. Rounded on its own, every piece of an even stretch lost the same
+         * fraction the same way -- 20 pieces asking 10.4 got 10, eight code-pieces (~0.8 units)
+         * short. Carried, what one piece's rounding leaves out goes into the next one's, in DAC x
+         * cycles (pieces differ in how long their value is on), so where the curve has got to
+         * never strays more than half a code-piece from where it should be. */
+        float yw = y0 + uvm2_curve_zero_y, xw = x0 + uvm2_curve_zero_x;
+        const float ty = P, txw = run_end ? P : P - w;
+        if (uvm2_curve_dither) { yw += dith_y / ty; xw += dith_x / txw; }
+        const uint8_t yc = curve_clip(yw), xc = curve_clip(xw);
+        if (uvm2_curve_dither) {
+            /* only the rounding: a value the DAC cannot reach (clipped) is not carried on */
+            const float ry = yw - (float)(int8_t)yc, rx = xw - (float)(int8_t)xc;
+            dith_y = (ry > 0.5f ? 0.5f : ry < -0.5f ? -0.5f : ry) * ty;
+            dith_x = (rx > 0.5f ? 0.5f : rx < -0.5f ? -0.5f : rx) * txw;
+        }
+        uvm2_emit_raw(UVM2_VIA_PORTA, yc, 0);
         /* Port B with bit 7 SET, as every write of the SDK's own: with T1 driving PB7 it does
          * nothing, but the SDK leans on it whenever T1 lets go of PB7 -- a 0 there is the ramp
          * running. The first version wrote 0x00/0x01: the ramp ran from the centre after the
          * curve, a line out of (0,0) on the console (curvetest and Bad Apple, 2026-12-11). */
         uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, CURVE_MUX);           /* mux on: the S&H follows */
         uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);                   /* mux off: Y held */
-        uvm2_emit_raw(UVM2_VIA_PORTA, curve_clip(x0 + uvm2_curve_zero_x), 0);   /* X takes the DAC directly */
+        uvm2_emit_raw(UVM2_VIA_PORTA, xc, 0);   /* X takes the DAC directly */
         /* every piece's ramp is restarted before it runs out, except the last one's: that one
          * gets T1 = one piece, so it is no longer than the others */
         int32_t last_t1 = (int32_t)P + uvm2_curve_tail;
