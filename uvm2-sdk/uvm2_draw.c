@@ -4077,12 +4077,12 @@ volatile float uvm2_curve_wsplit = 1.f;
  * that window has nothing leaking into X and nothing to make up for. A vertical start or end is
  * where the leak is largest (Y at its biggest) and where its making-up had nowhere to hide: a hook
  * at the start (made up ahead) or at the end (made up after), curvecal's legs, 2026-12-13.
- * Under test. */
-#ifdef UVM2_PITREX   /* curvecal, scope + camera: with WIN 1.5 its legs come out straight (2026-12-13) */
-volatile int32_t uvm2_curve_end_stop = 1;
-#else
+ * 0 everywhere since 2026-12-15: it was fitted with WIN 1.5 and memory left stale (curvecal,
+ * 2026-12-13), and the window it hid is now made up as every piece's (ahead/behind, and
+ * uvm2_curve_cross). Off, a closed circle of radius 50 lands nearer the same circle as strokes
+ * (0.17/-0.68 units against -0.66/-1.22, scope on IC303) and the beam no longer stops near
+ * each end of a steep curve. */
 volatile int32_t uvm2_curve_end_stop;
-#endif
 /* PiTrex: +12, curvecal with a camera (2026-12-13): a curve's last leg as long as a stroke's at
  * +12, ~3.5 units short at 0. The light goes through the VIA's shift register and comes late at
  * both ends, as uvm2_curve_lead found at the start. The -8 of 2026-12-11 closed ENCAJE's figures
@@ -4326,6 +4326,10 @@ static int curve_next(curve_walk_t *w, float *dx, float *dy, int *corner, float 
 
 static int curve_draw_one(const float *x, const float *y, int n);
 
+/* MEASUREMENT ONLY: cycles the beam is held still and dark on a curve's end point before its
+ * re-zero, so a scope sees where the curve really ended (curvecal's circle). 0 = none. */
+volatile int32_t uvm2_curve_end_dwell;
+
 /* uvm2_curve_max_len > 0: a curve longer than this (units, along it) is drawn as consecutive
  * curves of at most about that length, each started by the SDK's exact jump to its first point.
  * A curve carries its error all along it: a 200-unit dome came out lopsided and its end off the
@@ -4549,6 +4553,11 @@ static int curve_draw_one(const float *x, const float *y, int n)
     }
     s_portb = 0x81u;                 /* what port B really holds now (mux off, channel 0) */
     curve_beam(0, UVM2_CURVE_BLANK);
+    for (uint32_t c = uvm2_curve_end_dwell > 0 ? (uint32_t)uvm2_curve_end_dwell : 0u; c; ) {
+        const uint32_t g = c > 250u ? 250u : c;   /* held dark on the end point (a scope's plateau) */
+        emit(UVM2_VIA_PORTB, s_portb, g);
+        c -= g;
+    }
     vx_t1cl_forget();
     uvm2_draw_invalidate();          /* the DAC and the S&H are not what the SDK last left */
     uvm2_draw_reset();               /* the curve ended where the SDK does not know: re-zero */
