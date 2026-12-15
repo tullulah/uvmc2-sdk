@@ -4142,6 +4142,19 @@ volatile float uvm2_curve_xneg;
  * curve every crossing piece has one change each way, so counting both at half is the same; at a
  * curve's ends, where a piece has only one change, it is not. Under test. */
 volatile int32_t uvm2_curve_cross_dir;
+/* uvm2_curve_ycross: DAC codes added to a piece's Y when the value before it on the DAC (the piece
+ * before's X) is negative and this Y is not: the Y sample-and-hold takes its value in the cycle
+ * after the write, while the sign bit is still late (Q303, above), and holds a Y too low. ENCAJE's
+ * rectangle ended ~1 unit lower than it started whatever the settle. */
+/* 0.45 on the second console (2026-12-15, scope against the drawing's own start, settle 60): the
+ * rectangle's joint step +0.99 / +0.49 / 0.00 / -0.30 units at 0 / 0.25 / 0.45 / 0.65 codes; at 0.45
+ * the stadium's Y closure -0.79 -> 0.00 and tunnel rings' -> -0.1 and 0.0 (r10, r16). The step
+ * did not follow the settle (0..240 cycles: +0.99..+1.63, the drift alone) nor the preload. */
+#ifdef UVM2_PITREX
+volatile float uvm2_curve_ycross = 0.45f;
+#else
+volatile float uvm2_curve_ycross;
+#endif
 #ifdef UVM2_PITREX
 /* -4 was the camera's (the dome's end on the corner); the scope says -7.5: on IC303's X output,
  * curvecal's 60-unit move as a stroke and as a curve, 4 copies a frame, 2-3 captures each: at -4
@@ -4465,6 +4478,7 @@ static int curve_draw_one(const float *x, const float *y, int n)
 
     int drawn = 0;
     float dith_x = 0.f, dith_y = 0.f;   /* the rounding carried to the next piece (uvm2_curve_dither) */
+    int prev_xneg = 0;                  /* the X before on the DAC was negative (uvm2_curve_ycross) */
     int prev_run_end = 1;            /* the piece before ran its ramp out: its window was dark */
     while (have > 0) {
         /* Y for this piece and the next, solved backwards from the furthest piece in the ring.
@@ -4542,6 +4556,7 @@ static int curve_draw_one(const float *x, const float *y, int n)
         float yw = y0 + uvm2_curve_zero_y, xw = x0 + uvm2_curve_zero_x;
         const float ty = P, txw = run_end ? P : P - w;
         if (uvm2_curve_dither) { yw += dith_y / ty; xw += dith_x / txw; }
+        if (uvm2_curve_ycross != 0.f && prev_xneg && yw >= -0.5f) yw += uvm2_curve_ycross;
         const uint8_t yc = curve_clip(yw);
         uint8_t xc = curve_clip(xw);
         float xgot = (float)(int8_t)xc;   /* the X the piece really moves, in codes */
@@ -4589,6 +4604,7 @@ static int curve_draw_one(const float *x, const float *y, int n)
         uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, CURVE_MUX);           /* mux on: the S&H follows */
         uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);                   /* mux off: Y held */
         uvm2_emit_raw(UVM2_VIA_PORTA, xc, 0);   /* X takes the DAC directly */
+        prev_xneg = (int8_t)xc < 0;
         /* every piece's ramp is restarted before it runs out, except the last one's: that one
          * gets T1 = one piece, so it is no longer than the others */
         int32_t last_t1 = (int32_t)P + uvm2_curve_tail;
