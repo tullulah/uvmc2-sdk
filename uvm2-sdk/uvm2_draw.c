@@ -4051,7 +4051,7 @@ volatile float uvm2_curve_kick = UVM2_CURVE_KICK;
  * Under test. */
 volatile int32_t uvm2_curve_kick_dir;
 #ifdef UVM2_PITREX
-#  define UVM2_CURVE_CROSS 0.80f   /* the second console, 2026-12-15, with xgain 2.6 and xneg
+#  define UVM2_CURVE_CROSS 0.79f   /* the second console, 2026-12-15, with xgain 2.6 and xneg
                                     * 4.6: see below and uvm2_curve_xneg */
 #else                              /* the UVMC2: not measured */
 #  define UVM2_CURVE_CROSS 0.f
@@ -4068,7 +4068,11 @@ volatile int32_t uvm2_curve_kick_dir;
  * wanted 0.84 to 0.86 and a straight leftward move 0.89. curvecal's straight curves (cc_line, CROSS
  * 0, 2026-12-15) lost 0.19 units a crossing per copy (4 a frame: ~0.75) whatever the codes: Y 0,
  * +-10 or +-17. With the gains taken out, 0.80 closed ENCAJE's rectangle to +0.1 and its stadium to
- * +0.1..+0.7; tunnel rings of three sizes +1.1..+1.6 (an end effect, open). */
+ * +0.1..+0.7; tunnel rings of three sizes +1.1..+1.6. 0.79 by eye on ENCAJE's largest tunnel
+ * ring (0.78 past, 0.80 short), then rings 7, 8 and 9 closed to +0.1/+0.4/-0.1 on the scope.
+ * THE CONSOLE DRIFTS: 40 minutes earlier, same knobs, they opened +1.4/+3.5/+7.3 (in proportion
+ * to their crossings) -- a loss that changes with time, likely Q303's turn-off with temperature;
+ * a constant here is right at one moment only. */
 volatile float uvm2_curve_cross = UVM2_CURVE_CROSS;
 /* 1: the pieces whose ramp runs out (a curve's last, a corner's) are corrected too, on their own
  * Y to X crossing. Left out on 2026-12-14, when the crossings were still counted before the
