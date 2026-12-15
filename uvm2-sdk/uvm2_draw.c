@@ -4051,13 +4051,28 @@ volatile float uvm2_curve_kick = UVM2_CURVE_KICK;
  * Under test. */
 volatile int32_t uvm2_curve_kick_dir;
 #ifdef UVM2_PITREX
-#  define UVM2_CURVE_CROSS 0.84f   /* the second console, 2026-12-14 (curve_draw_one says how) */
+#  define UVM2_CURVE_CROSS 0.84f   /* the second console, 2026-12-15: see below */
 #else                              /* the UVMC2: not measured */
 #  define UVM2_CURVE_CROSS 0.f
 #endif
 /* uvm2_curve_cross: units of X lost, towards -X, each time a curve's DAC code changes sign inside
- * a piece (see curve_draw_one). Measured per console with curvecal's bend (tools/cruce.py). */
+ * a piece (see curve_draw_one). Measured per console: curvecal's circle drawn with this 0 (its
+ * X gap over the crossings in its command list), or its bend (tools/cruce.py). With the crossings
+ * counted on the code written, 0.86 closed circles of radius 25, 50 and 80 to within +0.4,
+ * -0.5 and +1.6 units (0.84: -0.9, -1.5, -1.6); with the last piece corrected too
+ * (uvm2_curve_cross_end), 0.84 closed a circle of radius 30 in X to within 0.4 starting up, left
+ * or down (scope at 200 mV/div, the curve against its own start), and ENCAJE's tunnel by eye. */
 volatile float uvm2_curve_cross = UVM2_CURVE_CROSS;
+/* 1: the pieces whose ramp runs out (a curve's last, a corner's) are corrected too, on their own
+ * Y to X crossing. Left out on 2026-12-14, when the crossings were still counted before the
+ * correction; with them counted on the code written, a circle of radius 30 starting leftwards
+ * (its last piece crossing) closed in X to -0.7 with it and -1.7 without (2026-12-15). */
+volatile int32_t uvm2_curve_cross_end = 1;
+/* 1: the Y S&H holds the first piece's Y through the settle after the jump (see curve_draw_one).
+ * On the PiTrex, settle 60: a circle of radius 30 ended -1.1 units in Y off its start after a
+ * jump 55 down, -0.5 with it; -0.7 / +0.2 after one 25 down (2026-12-15). It costs nothing: the
+ * settle was there already. */
+volatile int32_t uvm2_curve_preload = 1;
 /* 1: each piece's rounding to a whole DAC code is carried into the next (curve_draw_one) */
 volatile int32_t uvm2_curve_dither = 1;
 /* 1: LEAK X weighed by the piece's share along X -- all of it on a horizontal piece, none on a
@@ -4405,7 +4420,16 @@ static int curve_draw_one(const float *x, const float *y, int n)
     curve_beam(0, UVM2_CURVE_BLANK);
     uvm2_draw_penup();
     uvm2_draw_move_abs_q4(curve_round(x[0] * 16.f), curve_round(y[0] * 16.f));
-    if (uvm2_curve_settle) uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, uvm2_curve_settle);
+    if (uvm2_curve_preload && uvm2_curve_settle) {
+        /* THE Y S&H LOADED WITH THE FIRST PIECE'S Y while the beam settles after its jump (the
+         * ramp is off: nothing moves). Under test (2026-12-15): left holding the jump's own Y, a
+         * closed curve ended lower than it started by more the more negative that jump's Y --
+         * -0.2 units after a jump up, -2.2 after one 55 down (curvecal's circle against itself)
+         * -- as if the hold kept some of the jump's value through the first pieces. */
+        uvm2_emit_raw(UVM2_VIA_PORTA, curve_clip(ry[0]), 0);
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, uvm2_curve_settle);
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);
+    } else if (uvm2_curve_settle) uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, uvm2_curve_settle);
 
     int drawn = 0;
     float dith_x = 0.f, dith_y = 0.f;   /* the rounding carried to the next piece (uvm2_curve_dither) */
@@ -4458,27 +4482,22 @@ static int curve_draw_one(const float *x, const float *y, int n)
          * Y before it and the Y after it (none after a piece whose ramp runs out). 0 counts with
          * the positives: a horizontal leftward piece, Y 0x00 then X 0xD2, crossed every time
          * (it overshot ~20 units in 80) while a rightward one, 0x00 then 0x2E, did not. */
-        if (uvm2_curve_cross != 0.f) {
-            /* THE DAC CROSSING ZERO. Each time the code written to the DAC changes sign inside
-             * a piece -- this piece's Y to its X, its X to the next Y -- X loses uvm2_curve_cross
-             * units towards -X, whichever way the beam is going and nearly whatever the two codes
-             * are. Given back here in the units a velocity is made of: a piece moves rx * P / scale
-             * units, so a loss of L units is L * scale DAC x cycles, spread over the cycles X is
-             * on the DAC. Measured on the PiTrex (scope on IC303, 2026-12-14): curvecal's bend
-             * lost ~0.9 units a crossing on its crossing half; ENCAJE's dome came out right BOTH
-             * ways round at 106 / 126 = 0.84 (DRAW_SCALE 126). Corrections that followed the
-             * velocity instead (an X gain, ABS, a kick) fitted one direction and broke the other:
-             * the loss does not turn round with the beam. */
-            /* NOT on a piece whose ramp runs out (the curve's last ones, a corner's): corrected
-             * too, the dome's end ran 2.6 units past its corner along X; left alone it arrived
-             * within 0.2 (scope against the same dome drawn with strokes, 2026-12-14). */
-            if (!run_end) {
-                const int nx = x0 < -0.5f;
-                const int cross = (nx != (y0 < -0.5f))          /* this piece's Y, then its X */
-                                + (nx != (y1 < -0.5f));         /* its X, then the next Y */
-                x0 += (float)cross * uvm2_curve_cross * scale / (P - w);   /* X on the DAC P - w */
-            }
-        }
+        /* THE DAC CROSSING ZERO. Each time the code written to the DAC changes sign inside a
+         * piece -- this piece's Y to its X, its X to the next Y -- X loses uvm2_curve_cross
+         * units towards -X, whichever way the beam is going and nearly whatever the two codes
+         * are. Measured on the PiTrex (scope on IC303): curvecal's bend lost ~0.9 units a
+         * crossing (2026-12-14); a closed circle drawn with no correction lost 0.86 a crossing
+         * at radius 50 AND at radius 80 (82 and 130 crossings, counted in the command list,
+         * 2026-12-15). Corrections that followed the velocity instead (an X gain, ABS, a kick)
+         * fitted one direction and broke the other: the loss does not turn round with the beam.
+         * The crossings are counted on the X CODE WRITTEN, below, not on the X asked for: counted
+         * before the correction, a small negative X that the correction turned positive crossed
+         * no more and was corrected all the same -- the circles came out 7-9% over-corrected,
+         * more the bigger they were, and one constant closed no two sizes (2026-12-15). NOT on a
+         * piece whose ramp runs out (the curve's last ones, a corner's): corrected too, the
+         * dome's end ran 2.6 units past its corner along X; left alone it arrived within 0.2
+         * (scope against the same dome drawn with strokes, 2026-12-14). */
+        const int cross_on = uvm2_curve_cross != 0.f && (!run_end || uvm2_curve_cross_end);
         prev_run_end = run_end;
 
         /* THE ROUNDING CARRIED (uvm2_curve_dither): a piece's velocity is a float and the DAC
@@ -4490,10 +4509,30 @@ static int curve_draw_one(const float *x, const float *y, int n)
         float yw = y0 + uvm2_curve_zero_y, xw = x0 + uvm2_curve_zero_x;
         const float ty = P, txw = run_end ? P : P - w;
         if (uvm2_curve_dither) { yw += dith_y / ty; xw += dith_x / txw; }
-        const uint8_t yc = curve_clip(yw), xc = curve_clip(xw);
+        const uint8_t yc = curve_clip(yw);
+        uint8_t xc = curve_clip(xw);
+        float xgot = (float)(int8_t)xc;   /* the X the piece really moves, in codes */
+        if (cross_on) {
+            /* the code whose own crossings leave it nearest the X asked for: a code c moves
+             * c - k * lc, k its crossings (0, 1 or 2) with this Y and the next one. Searched
+             * from the code asked for up to two corrections above it, and one either side. */
+            /* a loss, in codes: X on the DAC P - w (P when the ramp runs out after it) */
+            const float lc = uvm2_curve_cross * scale / (run_end ? P : P - w);
+            /* after a piece whose ramp runs out nothing comes that counts: its own Y to X only */
+            const int yn = (int8_t)yc < 0, y1n = y1 < -0.5f;
+            const int lo = (int)curve_round(xw) - 1, hi = (int)curve_round(xw + 2.f * lc) + 1;
+            float best = 1e9f;
+            for (int c = lo; c <= hi; c++) {
+                if (c < -128 || c > 127) continue;
+                const int k = ((c < 0) != yn) + (run_end ? 0 : ((c < 0) != y1n));
+                const float got = (float)c - (float)k * lc, e = __builtin_fabsf(got - xw);
+                if (e < best) { best = e; xc = (uint8_t)(int8_t)c; xgot = got; }
+            }
+        }
         if (uvm2_curve_dither) {
             /* only the rounding: a value the DAC cannot reach (clipped) is not carried on */
-            const float ry = yw - (float)(int8_t)yc, rx = xw - (float)(int8_t)xc;
+            const float ry = yw - (float)(int8_t)yc;
+            const float rx = cross_on ? xw - xgot : xw - (float)(int8_t)xc;
             dith_y = (ry > 0.5f ? 0.5f : ry < -0.5f ? -0.5f : ry) * ty;
             dith_x = (rx > 0.5f ? 0.5f : rx < -0.5f ? -0.5f : rx) * txw;
         }
