@@ -4103,8 +4103,10 @@ volatile int32_t uvm2_curve_end_stop;
  * both ends, as uvm2_curve_lead found at the start. The -8 of 2026-12-11 closed ENCAJE's figures
  * while the curve ran 3.4% long in X (uvm2_curve_xgain, since measured): it was making up for
  * that. */
-#ifdef UVM2_PITREX   /* 12 measured with TAIL 0; the blank counts from P + TAIL, so 13 with -1 */
-#  define UVM2_CURVE_OFF 13
+#ifdef UVM2_PITREX   /* 12 measured with TAIL 0; the blank counts from P + TAIL, so 12 - TAIL:
+                       * 15 with TAIL -3. Left at 13 when TAIL went to -3, every closed curve
+                       * showed a gap at its joint (ENCAJE's tunnel, 2026-12-15) */
+#  define UVM2_CURVE_OFF 15
 #else
 #  define UVM2_CURVE_OFF 0
 #endif
@@ -4534,7 +4536,14 @@ static int curve_draw_one(const float *x, const float *y, int n)
             const float ry = yw - (float)(int8_t)yc;
             const float rx = cross_on ? xw - xgot : xw - (float)(int8_t)xc;
             dith_y = (ry > 0.5f ? 0.5f : ry < -0.5f ? -0.5f : ry) * ty;
-            dith_x = (rx > 0.5f ? 0.5f : rx < -0.5f ? -0.5f : rx) * txw;
+            /* X's carry is wider where the crossings are corrected: near zero no code moves
+             * what was asked -- with Y positive, 0 moves 0 and -1 crosses twice and moves
+             * -1 - 2 * lc (~-4 codes): a dead band. Clamped to half a code, what a piece in it
+             * could not do was lost, and how many pieces fell in it changed with their number:
+             * a tunnel ring 37 pieces long closed 2 units off where 38 closed (2026-12-15).
+             * Carried whole, a run that asks -2 alternates 0 and -4, as rounding alternates. */
+            const float xl = cross_on ? 0.5f + 2.f * uvm2_curve_cross * scale / (P - w) : 0.5f;
+            dith_x = (rx > xl ? xl : rx < -xl ? -xl : rx) * txw;
         }
         uvm2_emit_raw(UVM2_VIA_PORTA, yc, 0);
         /* Port B with bit 7 SET, as every write of the SDK's own: with T1 driving PB7 it does
