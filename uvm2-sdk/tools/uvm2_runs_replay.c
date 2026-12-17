@@ -1,3 +1,4 @@
+#include <time.h>
 /* RUNS REPLAYED ON THE HOST: the command list the real emitter builds for one of tramos'
  * pieces, decoded, and played through the analog section as the scope measured it on the
  * UVMC2 (tramos, 2026-12-17):
@@ -105,6 +106,27 @@ static int piece_points(int p, float r, float *x, float *y)
     return n;
 }
 
+/* the generated shapes of ENCAJE, for the bezier builder (mode K: the knot, F: one petal) */
+typedef struct { float tube, cy, sy, cx, sx; } rk_t;
+static void rk_at(void *ctx, float t, float *ox, float *oy)
+{
+    const rk_t *q = (const rk_t *)ctx;
+    const float r = 2.f + q->tube * cosf(5.f * t);
+    float x = r * cosf(3.f * t), y = r * sinf(3.f * t), z = q->tube * sinf(5.f * t);
+    float x1 = x * q->cy + z * q->sy, z1 = -x * q->sy + z * q->cy;
+    float y1 = y * q->cx - z1 * q->sx, z2 = y * q->sx + z1 * q->cx;
+    const float persp = 9.f / (9.f + z2);
+    *ox = 30.f * x1 * persp, *oy = 30.f * y1 * persp + 8.f;
+}
+typedef struct { float r0, r1, w, phi; } rp_t;
+static void rp_at(void *ctx, float t, float *x, float *y)
+{
+    const rp_t *q = (const rp_t *)ctx;
+    const float u = q->r0 + (q->r1 - q->r0) * 0.5f * (1.f - cosf(t)), v = q->w * sinf(t);
+    const float rr = sqrtf(u * u + v * v), a = q->phi + atan2f(v, u) + 0.006f * rr;
+    *x = rr * cosf(a), *y = rr * sinf(a) + 10.f;
+}
+
 int main(int argc, char **argv)
 {
     const int fig = argc > 1 && argv[1][0] == 'E';
@@ -125,12 +147,61 @@ int main(int argc, char **argv)
     if (getenv("SMOOTH")) uvm2_bent_smooth = atoi(getenv("SMOOTH"));
     if (getenv("STRAIGHT")) uvm2_curve_straight = atoi(getenv("STRAIGHT"));
     if (getenv("DIM")) uvm2_bent_end_dim = atoi(getenv("DIM"));
+    if (getenv("SMAX")) uvm2_bent_steep_max = atof(getenv("SMAX"));
+    if (getenv("SPEED")) uvm2_bent_speed = atof(getenv("SPEED"));
     uvm2_draw_init();
     if (getenv("SCALE")) DRAW_SCALE = (uint32_t)atoi(getenv("SCALE")); else DRAW_SCALE = 152;
     uvm2_frame_begin();
     float x[16], y[16];
     const int n = (fig || yprobe) ? 0 : piece_points(p, getenv("RAD") ? (float)atof(getenv("RAD")) : 40.f, x, y);
-    if (yprobe) {
+    if (argc > 1 && (argv[1][0] == 'K' || argv[1][0] == 'F')) {
+        uvm2_draw_reset();
+        uvm2_draw_intensity(100);
+        uvm2_bz_begin();
+        if (argv[1][0] == 'K') {
+            rk_t q = { 0.95f, 1.f, 0.f, cosf(0.6f), sinf(0.6f) };
+            if (getenv("KPTS")) {     /* the knot sampled densely, drawn as plain points */
+                static float x[1024], y[1024]; int kn = atoi(getenv("KPTS"));
+                for (int k = 0; k < kn; k++) rk_at(&q, 6.28318531f * k / (kn - 1), &x[k], &y[k]);
+                fprintf(stderr, "pieces %d\n", uvm2_draw_curve(x, y, kn));
+                goto drawn;
+            }
+            uvm2_bz_fn(rk_at, &q, 0.f, 6.28318531f, argc > 2 ? atoi(argv[2]) : 90);
+        } else {
+            float sc_ = getenv("SC") ? (float)atof(getenv("SC")) : 1.f;
+            rp_t q = { 10.f * sc_, 84.f * sc_ * (getenv("BR") ? (float)atof(getenv("BR")) : 1.f), 11.f * sc_, argc > 2 ? (float)atof(argv[2]) : 0.f };
+            if (getenv("PTS")) {      /* the petal as ENCAJE sampled it: 25 points */
+                static float x[25], y[25];
+                for (int k = 0; k < 25; k++) rp_at(&q, 6.28318531f * k / 24.f, &x[k], &y[k]);
+                uvm2_bz_begin();
+                fprintf(stderr, "pieces %d\n", uvm2_draw_curve(x, y, 25));
+                goto drawn;
+            }
+            uvm2_bz_fn(rp_at, &q, 0.f, 6.28318531f, 8);
+        }
+        if (getenv("IDEAL")) {    /* the function itself, finely */
+            FILE *f = fopen(getenv("IDEAL"), "w");
+            for (int i = 0; i <= 2000; i++) { float x, y; float t = 6.28318531f * i / 2000.f;
+                if (argv[1][0] == 'K') { rk_t q = { 0.95f, 1.f, 0.f, cosf(0.6f), sinf(0.6f) }; rk_at(&q, t, &x, &y); }
+                else { float sc_ = getenv("SC") ? (float)atof(getenv("SC")) : 1.f;
+            rp_t q = { 10.f * sc_, 84.f * sc_ * (getenv("BR") ? (float)atof(getenv("BR")) : 1.f), 11.f * sc_, argc > 2 ? (float)atof(argv[2]) : 0.f }; rp_at(&q, t, &x, &y); }
+                fprintf(f, "%.3f %.3f\n", x, y); }
+            fclose(f);
+        }
+        fprintf(stderr, "pieces %d\n", uvm2_bz_draw());
+        int reps_ = getenv("REPEAT") ? atoi(getenv("REPEAT")) : 0, pcs_ = 0;
+        clock_t c0_ = clock();
+        for (int rep = reps_; rep > 0; rep--) {   /* for a profiler */
+            uvm2_draw_reset();
+            uvm2_bz_begin();
+            if (argv[1][0] == 'K') { rk_t q = { 0.95f, 1.f, 0.f, cosf(0.6f), sinf(0.6f) }; uvm2_bz_fn(rk_at, &q, 0.f, 6.28318531f, 90); }
+            else { rp_t q = { 10.f, 84.f, 11.f, 0.5f }; uvm2_bz_fn(rp_at, &q, 0.f, 6.28318531f, 8); }
+            pcs_ += uvm2_bz_draw();
+            uvm2_list_rewind(0, 0);
+        }
+        if (reps_) fprintf(stderr, "repeat: %.1f us a draw, %d pieces a draw\n", (double)(clock() - c0_) * 1e6 / CLOCKS_PER_SEC / reps_, pcs_ / reps_);
+    drawn:;
+    } else if (yprobe) {
         uvm2_draw_ywrite_probe(0.f, 0.f, atoi(argv[3]), atoi(argv[2]), 16, 40, atoi(argv[4]));
     } else if (fig) {
         uvm2_curve_runs = getenv("CURVE") ? 0 : 1;

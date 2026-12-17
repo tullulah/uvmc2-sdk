@@ -4947,9 +4947,20 @@ int uvm2_draw_xonly(const float *x, const float *y, int n)
 #define BENT_TOL   0.5f             /* units: half the smallest step a coordinate has */
 #define BENT_XMAX  110.f            /* codes: X's velocity with room for the offset and the carry */
 #define BENT_STEEP 4.f              /* |dx/dy| a by-height segment starts at: ~14 degrees off horizontal */
-#define BENT_STEEP_MAX 16.f         /* and carries on to: Y's code still ~7 with X at BENT_XMAX */
-#define BENT_MAX   256              /* points */
-#define BENT_SEG_MAX 64             /* segments */
+/* uvm2_bent_steep_max: |dx/dy| a by-height segment carries on to (16: Y's code still ~7 with X at
+ * BENT_XMAX). The whole segment runs at the Y its flattest point allows, so a high value makes
+ * slow segments: a bezier petal's steep side ran on to its tip and took twice the beam time of
+ * the same petal as 25 points, and an arc glowed three times brighter than a line (2026-12-17).
+ * At 4 (= BENT_STEEP, no hysteresis) the simulator drew the petal up to 2.6x faster and the
+ * rectangle and the stadium 25% faster, closing 3.2 and 3.3 units off where 16 left 5.7 and 5.3. */
+volatile float uvm2_bent_steep_max = 4.f;   /* 4 since 2026-12-17: faster and closer in the simulator, no new stops */
+/* uvm2_bent_speed: the beam's speed on bent's curves, times UVM2_CURVE_STEP a piece (1). Faster is
+ * dimmer and shorter: a scene whose lines take more than a frame (ENCAJE's flower, ~28000 bus
+ * cycles, every frame over) sets it higher while it draws that much. */
+volatile float uvm2_bent_speed = 1.f;
+#define BENT_STEEP_MAX (uvm2_bent_steep_max > BENT_STEEP ? uvm2_bent_steep_max : BENT_STEEP)
+#define BENT_MAX   1024             /* points: a baked bezier at ~1.5 units a point (ENCAJE's knot, ~1600 units, cut short at 256) */
+#define BENT_SEG_MAX 256            /* segments: ENCAJE's knot needs ~70 and the rest was dropped at 64 */
 #define BENT_Z_HOLD 9u               /* cycles Z's hold is connected, as set_z's brightness batch */
 /* uvm2_bent_end_dim: per cent of the brightness the beam keeps while a segment's ramp has stopped
  * and the deflection is still arriving (BENT_END_LIT). 100: unchanged, the dot it leaves at every
@@ -5071,7 +5082,7 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
         n = bent_smooth(xi, yi, n, sx, sy, BENT_MAX);
         xi = sx, yi = sy;
     }
-    /* static: ~4 KB, and a game's stack is 2 KB (StackSize 0x800) -- on the stack this ran over
+    /* static: ~16 KB, and a game's stack is 2 KB (StackSize 0x800) -- on the stack this ran over
      * it and the UVMC2 froze before the first frame (2026-12-17). Drawing is one core's job. */
     static float px[BENT_MAX], py[BENT_MAX], cum[BENT_MAX];
     for (int i = 0; i < n; i++) {
@@ -5087,7 +5098,7 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
     const float scale = DRAW_SCALE ? (float)DRAW_SCALE : CURVE_SCALE;
     float kx = scale, ky = scale;                   /* code x cycles per unit */
     if (s_stage_on) kx *= (float)s_stage_wq / 65536.f, ky *= (float)s_stage_hq / 65536.f;
-    const float step = UVM2_CURVE_STEP;             /* units a piece, for the brightness */
+    const float step = UVM2_CURVE_STEP * (uvm2_bent_speed > 0.25f ? uvm2_bent_speed : 0.25f);   /* units a piece: speed and brightness */
     const float ox = BENT_OFF_X, oy = BENT_OFF_Y;
 
     /* THE SEGMENTS: [a, b] point indices, steep or flat */
@@ -5210,12 +5221,28 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
              * at BENT_XMAX, lagged, and the rounded rectangle's corner came out square (2026-12-17) */
             for (int it = 0; it < 4; it++) {
                 const float h = __builtin_fabsf(vy) * P / ky;
+                /* the widest X within any window of h units of Y: Y is monotonic along a steep
+                 * segment, so the window slides, and its X span comes from two monotonic queues
+                 * -- linear. The pair loop it replaced was quadratic and took most of ENCAJE's
+                 * flower (36 petals of ~100 points: ~15 ms a frame on the UVMC2, 2026-12-17). */
+                static int16_t qmax[BENT_MAX], qmin[BENT_MAX];
+                int hx = 0, tx_ = 0, hn = 0, tn = 0, j = a;
                 float dxm = 0.f;
-                for (int k = a; k < b; k++)
-                    for (int j = k + 1; j <= b && __builtin_fabsf(py[j] - py[k]) <= h + 1e-4f; j++) {
-                        const float d = __builtin_fabsf(px[j] - px[k]);
+                for (int k = a; k < b; k++) {
+                    while (j <= b && __builtin_fabsf(py[j] - py[k]) <= h + 1e-4f) {
+                        while (tx_ > hx && px[qmax[tx_ - 1]] <= px[j]) tx_--;
+                        qmax[tx_++] = (int16_t)j;
+                        while (tn > hn && px[qmin[tn - 1]] >= px[j]) tn--;
+                        qmin[tn++] = (int16_t)j;
+                        j++;
+                    }
+                    while (hx < tx_ && qmax[hx] < k) hx++;
+                    while (hn < tn && qmin[hn] < k) hn++;
+                    if (hx < tx_ && hn < tn) {
+                        const float d = px[qmax[hx]] - px[qmin[hn]];
                         if (d > dxm) dxm = d;
                     }
+                }
                 const float need = dxm * kx / P;
                 if (need <= BENT_XMAX) break;
                 vy *= BENT_XMAX / need;
@@ -5253,7 +5280,13 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
      * times the run's mean speed over a by-length segment's (step / P). Nothing is added: the Z
      * goes in at stops that were there already, the beam blanked. */
     static uint8_t gz[BENT_SEG_MAX];
-    if (uvm2_bent_speed_z && s_z > 0) {
+    /* zq: the brightness to draw at. s_z can read INT_MIN, "unknown": core 1 calls
+     * uvm2_draw_invalidate after its input read in an idle gap, while core 0 may be building
+     * this very list. Cast to a byte that drew ENCAJE's bezier knot at Z 0 -- the list fine, the
+     * tube black (the console's list read back over USB, 2026-12-17). Unknown: the last asked
+     * for, written at the first segment (gz != zcur). */
+    const int zq = s_z >= 0 ? s_z : s_z_last;
+    if (uvm2_bent_speed_z && zq > 0) {
         const float vref = step / P;                /* units a cycle, a by-length segment */
         int g0 = 0;
         while (g0 < ns) {
@@ -5272,11 +5305,11 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
             float f = Ts > 1e-3f ? (Ls / Ts) / vref : 1.f;
             if (f > 1.f) f = 1.f;
             if (f < 0.25f) f = 0.25f;
-            const int z = (int)((float)s_z * f + 0.5f);
+            const int z = (int)((float)zq * f + 0.5f);
             for (int g = g0; g < g1; g++) gz[g] = (uint8_t)z;
             g0 = g1;
         }
-    } else for (int g = 0; g < ns; g++) gz[g] = (uint8_t)s_z;
+    } else for (int g = 0; g < ns; g++) gz[g] = (uint8_t)zq;
     int zcur = s_z;
 
     extend_stroke_t1ch();
@@ -5285,8 +5318,8 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
     uvm2_draw_move_abs_q4(curve_round(xi[0] * 16.f), curve_round(yi[0] * 16.f));
 
     float ax = px[0], ay = py[0];                   /* where the beam is, units */
-    const int dim = uvm2_bent_end_dim < 100 && s_z > 0;
-    int zdim = dim ? (s_z * (uvm2_bent_end_dim < 0 ? 0 : uvm2_bent_end_dim) + 50) / 100 : s_z, zlow = 0;
+    const int dim = uvm2_bent_end_dim < 100 && zq > 0;
+    int zdim = dim ? (zq * (uvm2_bent_end_dim < 0 ? 0 : uvm2_bent_end_dim) + 50) / 100 : zq, zlow = 0;
     int dac_neg = 0;                                /* the DAC's last code was negative */
     int pieces = 0;
     float vyr_prev = 0.f;                           /* Y's velocity in the hold, codes */
@@ -6101,4 +6134,156 @@ int uvm2_curve_resample(const float *x, const float *y, int n, float step,
     }
     if (m < max && carry > 0.25f * step) ox[m] = x[n - 1], oy[m] = y[n - 1], m++;
     return m;
+}
+
+/* BEZIER CURVES. Every curve is a cubic bezier: control points A C C A C C A ... (n = 3k + 1),
+ * baked here to points about UVM2_BZ_STEP units apart, in float, and drawn as one curve
+ * (uvm2_draw_curve). Why: a curve given as points (a .vec's whole-unit polyline, a shape's samples)
+ * is a polygon to the drawing -- straight between its points, a corner at each; ENCAJE's wave came
+ * out as "some curve and some lines" from its 21 points, and round from the same wave as 4 bezier
+ * segments (2026-12-17). The same bake as VPy's .vec beziers (vecres.rs bezier_bake_fine), with
+ * the steps by length instead of 16 a segment. */
+volatile float uvm2_bz_step = 1.5f;        /* units between baked points */
+#define UVM2_BZ_STEP (uvm2_bz_step > 0.25f ? uvm2_bz_step : 0.25f)
+static float s_bzx[BENT_MAX], s_bzy[BENT_MAX];
+
+int uvm2_draw_bezier(const float *x, const float *y, int n)
+{
+    if (n < 4) return n >= 2 ? uvm2_draw_curve(x, y, n) : 0;
+    const int segs = (n - 1) / 3;
+    /* each segment's steps by its control polygon's length; all of them within BENT_MAX */
+    float total = 0.f;
+    for (int g = 0; g < segs; g++)
+        for (int k = 0; k < 3; k++) {
+            const float dx = x[3 * g + k + 1] - x[3 * g + k], dy = y[3 * g + k + 1] - y[3 * g + k];
+            total += __builtin_sqrtf(dx * dx + dy * dy);
+        }
+    float step = UVM2_BZ_STEP;
+    if (total / step > (float)(BENT_MAX - 1 - segs)) step = total / (float)(BENT_MAX - 1 - segs);
+    int m = 0;
+    s_bzx[m] = x[0], s_bzy[m] = y[0], m++;
+    for (int g = 0; g < segs; g++) {
+        const float *X = x + 3 * g, *Y = y + 3 * g;
+        float L = 0.f;
+        for (int k = 0; k < 3; k++) {
+            const float dx = X[k + 1] - X[k], dy = Y[k + 1] - Y[k];
+            L += __builtin_sqrtf(dx * dx + dy * dy);
+        }
+        int st = (int)(L / step + 0.999f);
+        if (st < 1) st = 1;
+        for (int i = 1; i <= st && m < BENT_MAX; i++) {
+            const float t = (float)i / (float)st, u = 1.f - t;
+            const float w0 = u * u * u, w1 = 3.f * u * u * t, w2 = 3.f * u * t * t, w3 = t * t * t;
+            s_bzx[m] = w0 * X[0] + w1 * X[1] + w2 * X[2] + w3 * X[3];
+            s_bzy[m] = w0 * Y[0] + w1 * Y[1] + w2 * Y[2] + w3 * Y[3];
+            m++;
+        }
+    }
+    return uvm2_draw_curve(s_bzx, s_bzy, m);
+}
+
+/* THE BUILDER: a shape given as a function (a point for each t) becomes bezier segments whose
+ * anchors are points of the function and whose controls come from its derivative there -- the
+ * tangent of the shape itself, not one guessed from neighbouring points, so a corner between two
+ * pieces stays a corner. uvm2_bz_line adds a straight segment. One uvm2_bz_draw draws it all as
+ * one curve. */
+#define UVM2_BZ_MAX 769                     /* control points: 256 segments */
+static float s_bcx[UVM2_BZ_MAX], s_bcy[UVM2_BZ_MAX];
+static int s_bcn;
+
+void uvm2_bz_begin(void) { s_bcn = 0; }
+
+void uvm2_bz_fn(void (*f)(void *ctx, float t, float *x, float *y), void *ctx, float t0, float t1, int nseg)
+{
+    if (nseg < 1) nseg = 1;
+    const float dt = (t1 - t0) / (float)nseg, h = dt * 0.01f;
+    float ax, ay;
+    f(ctx, t0, &ax, &ay);
+    if (s_bcn == 0) s_bcx[0] = ax, s_bcy[0] = ay, s_bcn = 1;
+    for (int i = 0; i < nseg && s_bcn + 3 <= UVM2_BZ_MAX; i++) {
+        const float ta = t0 + dt * (float)i, tb = ta + dt;
+        float x0, y0, x1, y1, pxa, pya, mxa, mya, pxb, pyb, mxb, myb;
+        f(ctx, ta, &x0, &y0);
+        f(ctx, tb, &x1, &y1);
+        f(ctx, ta + h, &pxa, &pya); f(ctx, ta - h, &mxa, &mya);
+        f(ctx, tb + h, &pxb, &pyb); f(ctx, tb - h, &mxb, &myb);
+        /* d/dt by central difference, times dt / 3: Hermite to bezier */
+        const float k = dt / (3.f * 2.f * h);
+        s_bcx[s_bcn] = x0 + (pxa - mxa) * k, s_bcy[s_bcn] = y0 + (pya - mya) * k;
+        s_bcx[s_bcn + 1] = x1 - (pxb - mxb) * k, s_bcy[s_bcn + 1] = y1 - (pyb - myb) * k;
+        s_bcx[s_bcn + 2] = x1, s_bcy[s_bcn + 2] = y1;
+        s_bcn += 3;
+    }
+}
+
+void uvm2_bz_line(float x, float y)
+{
+    if (s_bcn == 0) { s_bcx[0] = x, s_bcy[0] = y, s_bcn = 1; return; }
+    if (s_bcn + 3 > UVM2_BZ_MAX) return;
+    const float x0 = s_bcx[s_bcn - 1], y0 = s_bcy[s_bcn - 1];
+    s_bcx[s_bcn] = x0 + (x - x0) / 3.f, s_bcy[s_bcn] = y0 + (y - y0) / 3.f;
+    s_bcx[s_bcn + 1] = x0 + (x - x0) * 2.f / 3.f, s_bcy[s_bcn + 1] = y0 + (y - y0) * 2.f / 3.f;
+    s_bcx[s_bcn + 2] = x, s_bcy[s_bcn + 2] = y;
+    s_bcn += 3;
+}
+
+int uvm2_bz_draw(void)
+{
+    const int r = uvm2_draw_bezier(s_bcx, s_bcy, s_bcn);
+    s_bcn = 0;
+    return r;
+}
+
+/* A SPLINE THROUGH POINTS: for curves that are samples, not formulas -- a tentacle or a stalk
+ * moved by physics. Each stretch between two points becomes a bezier segment whose tangents come
+ * from the neighbours (Catmull-Rom, weighted by the stretches' lengths so an uneven spacing does
+ * not overshoot), then uvm2_draw_bezier. A path whose last point is its first closes smoothly;
+ * a point given twice is a CORNER (each side keeps its own tangent). */
+int uvm2_draw_spline(const float *x, const float *y, int n)
+{
+    if (n < 3) return n == 2 ? uvm2_draw_curve(x, y, n) : 0;
+    /* the points without the doubles, a corner flag on each kept one */
+    static float px[257], py[257];
+    static uint8_t corner[257];
+    int m = 0;
+    for (int i = 0; i < n && m < 257; i++) {
+        if (m && __builtin_fabsf(x[i] - px[m - 1]) < 1e-4f && __builtin_fabsf(y[i] - py[m - 1]) < 1e-4f) {
+            corner[m - 1] = 1;
+            continue;
+        }
+        px[m] = x[i], py[m] = y[i], corner[m] = 0, m++;
+    }
+    if (m < 2) return 0;
+    const int closed = m > 3 && __builtin_fabsf(px[0] - px[m - 1]) < 1e-3f && __builtin_fabsf(py[0] - py[m - 1]) < 1e-3f;
+    if (closed && corner[m - 1]) corner[0] = 1;
+    uvm2_bz_begin();
+    uvm2_bz_line(px[0], py[0]);   /* the first anchor */
+    for (int i = 0; i + 1 < m && s_bcn + 3 <= UVM2_BZ_MAX; i++) {
+        const float dx = px[i + 1] - px[i], dy = py[i + 1] - py[i];
+        const float d = __builtin_sqrtf(dx * dx + dy * dy);
+        float c[2][2];
+        for (int e = 0; e < 2; e++) {               /* e 0: leaving point i; 1: arriving at i+1 */
+            const int j = i + e;
+            int pv = j - 1, nx = j + 1;
+            if (closed) { if (pv < 0) pv = m - 2; if (nx > m - 1) nx = 1; }
+            float tx = dx / (d > 1e-6f ? d : 1.f), ty = dy / (d > 1e-6f ? d : 1.f);   /* default: along the chord */
+            if (!corner[j] && pv >= 0 && nx <= m - 1) {
+                const float ax = px[j] - px[pv], ay = py[j] - py[pv], bx = px[nx] - px[j], by = py[nx] - py[j];
+                const float la = __builtin_sqrtf(ax * ax + ay * ay), lb = __builtin_sqrtf(bx * bx + by * by);
+                if (la > 1e-6f && lb > 1e-6f) {
+                    /* the direction: the two neighbouring stretches, each as a unit, averaged */
+                    float ux = ax / la + bx / lb, uy = ay / la + by / lb;
+                    const float ul = __builtin_sqrtf(ux * ux + uy * uy);
+                    if (ul > 1e-6f) tx = ux / ul, ty = uy / ul;
+                }
+            }
+            const float k = d / 3.f * (e ? -1.f : 1.f);
+            c[e][0] = px[j] + tx * k, c[e][1] = py[j] + ty * k;
+        }
+        s_bcx[s_bcn] = c[0][0], s_bcy[s_bcn] = c[0][1];
+        s_bcx[s_bcn + 1] = c[1][0], s_bcy[s_bcn + 1] = c[1][1];
+        s_bcx[s_bcn + 2] = px[i + 1], s_bcy[s_bcn + 2] = py[i + 1];
+        s_bcn += 3;
+    }
+    return uvm2_bz_draw();
 }

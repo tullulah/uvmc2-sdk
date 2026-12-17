@@ -210,6 +210,49 @@ int  uvm2_draw_curve(const float *x, const float *y, int n);
 /* Pole Position's way: one ramp, Y sampled once (points evenly spaced in Y), only X rewritten. Under test. */
 int  uvm2_draw_xonly(const float *x, const float *y, int n);
 int  uvm2_draw_bent(const float *x, const float *y, int n);   /* curves by the strokes' rules */
+/* Every curve a cubic bezier: control points A C C A ... (n = 3k + 1), baked to points ~1.5 units
+ * apart and drawn as one curve. The builder: uvm2_bz_begin, then pieces -- uvm2_bz_fn (a shape's
+ * function of t, nseg bezier segments from t0 to t1, controls from its derivative) and uvm2_bz_line
+ * (a straight segment) -- then uvm2_bz_draw. */
+/* FAST TRIG for shapes built every frame. The C library's sinf/cosf took ~10 us each on the
+ * UVMC2: ENCAJE's knot spent 25 ms a frame on 360 points and 35 ms on its bezier controls
+ * (2026-12-17), over a 20 ms frame. These are polynomials on the FPU, within ~1e-6 (sin, cos)
+ * and ~1e-5 rad (atan2) -- 0.001 units at 100 units from the centre. */
+static inline float uvm2_fsin(float x)
+{
+    const float inv2pi = 0.159154943f, twopi = 6.28318531f, pi = 3.14159265f;
+    float k = x * inv2pi;
+    k = (float)(int)(k + (k >= 0.f ? 0.5f : -0.5f));
+    x -= k * twopi;                                   /* -pi..pi */
+    if (x > 0.5f * pi) x = pi - x;                    /* -pi/2..pi/2 */
+    else if (x < -0.5f * pi) x = -pi - x;
+    const float x2 = x * x;
+    return x * (1.f + x2 * (-1.6666667e-1f + x2 * (8.3333331e-3f + x2 * (-1.9841270e-4f + x2 * (2.7557314e-6f - x2 * 2.5052108e-8f)))));
+}
+static inline float uvm2_fcos(float x) { return uvm2_fsin(x + 1.57079633f); }
+static inline float uvm2_fatan2(float y, float x)
+{
+    const float ax = x < 0.f ? -x : x, ay = y < 0.f ? -y : y;
+    if (ax + ay == 0.f) return 0.f;
+    const int swap = ay > ax;
+    const float z = swap ? ax / ay : ay / ax, z2 = z * z;   /* 0..1 */
+    float a = z * (0.99997726f + z2 * (-0.33262347f + z2 * (0.19354346f + z2 * (-0.11643287f + z2 * (0.05265332f - z2 * 0.01172120f)))));
+    if (swap) a = 1.57079633f - a;
+    if (x < 0.f) a = 3.14159265f - a;
+    return y < 0.f ? -a : a;
+}
+
+int  uvm2_draw_bezier(const float *x, const float *y, int n);
+extern volatile float uvm2_bz_step;
+extern volatile float uvm2_bent_steep_max;
+extern volatile float uvm2_bent_speed;   /* bent's beam speed, times UVM2_CURVE_STEP a piece (1) */   /* |dx/dy| a by-height bent segment carries on to */   /* units between a bezier's baked points */
+void uvm2_bz_begin(void);
+void uvm2_bz_fn(void (*f)(void *ctx, float t, float *x, float *y), void *ctx, float t0, float t1, int nseg);
+void uvm2_bz_line(float x, float y);
+int  uvm2_bz_draw(void);
+/* A bezier through points (Catmull-Rom tangents): for curves that are samples, not formulas.
+ * Last point = first: closed and smooth. A point given twice: a corner. */
+int  uvm2_draw_spline(const float *x, const float *y, int n);
 extern volatile int uvm2_bent_off_y;   /* Y's DAC offset for uvm2_draw_bent, hundredths of a code */
 extern volatile int uvm2_bent_smooth;   /* 1: the points as samples of a smooth path (Catmull-Rom), not a polyline */
 extern volatile int uvm2_bent_speed_z;   /* 1: Z per run of segments by its speed, set at stops */
