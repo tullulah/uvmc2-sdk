@@ -212,6 +212,8 @@ int  uvm2_draw_xonly(const float *x, const float *y, int n);
 int  uvm2_draw_bent(const float *x, const float *y, int n);   /* curves by the strokes' rules */
 extern volatile int uvm2_bent_off_y;   /* Y's DAC offset for uvm2_draw_bent, hundredths of a code */
 extern volatile int uvm2_bent_smooth;   /* 1: the points as samples of a smooth path (Catmull-Rom), not a polyline */
+extern volatile int uvm2_bent_speed_z;   /* 1: Z per run of segments by its speed, set at stops */
+extern volatile int uvm2_bent_end_dim;   /* % of Z kept while a segment's ramp has stopped (100: unchanged) */
 extern volatile uint32_t uvm2_bent_min_gap;   /* least gap per write in uvm2_draw_bent (1 = the PiTrex's 2 cycles) */
 extern volatile uint32_t uvm2_xonly_wait;
 extern volatile float uvm2_xonly_len, uvm2_xonly_cross;
@@ -223,6 +225,11 @@ extern volatile float uvm2_curve_ypiece;
 extern volatile int uvm2_curve_keep;
 extern volatile float uvm2_runs_yup, uvm2_runs_ydn;   /* % on run curves' Y codes, up / down */
 extern volatile float uvm2_runs_yonce;                /* >0: one Y per steep stretch, max |dx/dy| */
+extern volatile int uvm2_runs_corner_cut;   /* runs: 1 cuts at corners (each part re-zeroes), 0 one ramp */
+extern volatile float uvm2_curve_straight_tol;   /* units off the chord a straight stretch allows */
+extern volatile int uvm2_curve_bent;   /* 1: uvm2_draw_curve draws with uvm2_draw_bent's rules (UVMC2 default) */
+extern volatile int uvm2_curve_straight;   /* run-drawn curves: straight stretches as one piece (1) */
+extern volatile float uvm2_runs_ycross;   /* codes the Y hold keeps less after a negative X -> Y >= 0 */
 extern volatile float uvm2_runs_off_x, uvm2_runs_off_y, uvm2_runs_cross, uvm2_runs_win, uvm2_runs_wneg, uvm2_runs_len;   /* Y runs' measured constants */
 /* A test's tool: one lit ramp of t1 cycles from (x0, y0) with these raw X and Y DAC codes. */
 void uvm2_draw_ywrite_probe(float x0, float y0, int xcode, int ycode, int pieces, int piece_t, int nwrites);
