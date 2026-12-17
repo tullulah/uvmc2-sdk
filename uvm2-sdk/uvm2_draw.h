@@ -207,6 +207,25 @@ void     uvm2_draw_penup(void);
  * seen on a console. It honours the rotation and the stage, not uvm2_draw_set_scale. */
 #define UVM2_CURVE_STEP 4.5f
 int  uvm2_draw_curve(const float *x, const float *y, int n);
+/* Pole Position's way: one ramp, Y sampled once (points evenly spaced in Y), only X rewritten. Under test. */
+int  uvm2_draw_xonly(const float *x, const float *y, int n);
+int  uvm2_draw_bent(const float *x, const float *y, int n);   /* curves by the strokes' rules */
+extern volatile int uvm2_bent_off_y;   /* Y's DAC offset for uvm2_draw_bent, hundredths of a code */
+extern volatile uint32_t uvm2_bent_min_gap;   /* least gap per write in uvm2_draw_bent (1 = the PiTrex's 2 cycles) */
+extern volatile uint32_t uvm2_xonly_wait;
+extern volatile float uvm2_xonly_len, uvm2_xonly_cross;
+/* uvm2_draw_curve by Y runs (Y rewritten only when it must; UVMC2 1, PiTrex 0), its tolerance in
+ * units (and how far a new Y looks ahead, in pieces), and the Y writes of the last curve so drawn */
+extern volatile int uvm2_curve_runs, uvm2_curve_ywrites_last;
+extern volatile float uvm2_curve_ytol, uvm2_curve_ylook;
+extern volatile float uvm2_curve_ypiece;
+extern volatile int uvm2_curve_keep;
+extern volatile float uvm2_runs_yup, uvm2_runs_ydn;   /* % on run curves' Y codes, up / down */
+extern volatile float uvm2_runs_yonce;                /* >0: one Y per steep stretch, max |dx/dy| */
+extern volatile float uvm2_runs_off_x, uvm2_runs_off_y, uvm2_runs_cross, uvm2_runs_win, uvm2_runs_wneg, uvm2_runs_len;   /* Y runs' measured constants */
+/* A test's tool: one lit ramp of t1 cycles from (x0, y0) with these raw X and Y DAC codes. */
+void uvm2_draw_ywrite_probe(float x0, float y0, int xcode, int ycode, int pieces, int piece_t, int nwrites);
+void uvm2_draw_dac_probe(float x0, float y0, int xcode, int ycode, int t1);   /* % of the modelled Y-write cycles they really take */   /* per cent on both velocities; units lost per X sign change */
 /* Points `step` apart along the polyline, first and last kept, at most `max`. Returns how many. */
 /* One smooth path of a VPy .vec image (its bytes as DRAW_VECTOR walks them), as one curve
  * at (ox, oy). The pieces drawn, 0 if none. */
@@ -248,6 +267,11 @@ extern volatile int32_t uvm2_curve_dither;
 extern volatile float uvm2_curve_leak_x, uvm2_curve_leak_y;
 /* cycles the Y sample-and-hold is kept connected beyond its write, per curve piece */
 extern volatile uint32_t uvm2_curve_mux;
+extern volatile uint32_t uvm2_curve_muxoff;   /* cycles after the mux-off write, before ORA=X (0) */
+extern volatile int32_t uvm2_curve_ddrb;      /* rewrite DDRB: 0 never, 1 a curve's start, 2 every piece (test) */
+extern volatile uint32_t uvm2_curve_wgap;     /* extra cycles after every write of a curve's piece (PiTrex 0, UVMC2 1) */
+extern volatile int uvm2_curve_autodir;       /* an open curve going mostly down is drawn the other way (PiTrex 0, UVMC2 1) */
+extern volatile float uvm2_curve_wneg;        /* cycles more in X's window for a negative Y (PiTrex 0, UVMC2 9.8) */
 /* Fitting a curve to the strokes it meets: cycles added to its last piece, and DAC units added
  * to every piece's velocity per axis (an integrator zero off the DAC's 0). 0 = as designed. */
 extern volatile int32_t uvm2_curve_tail;

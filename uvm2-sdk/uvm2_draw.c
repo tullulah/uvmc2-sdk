@@ -1,3 +1,7 @@
+#ifdef UVM2_HOST
+#include <stdio.h>
+#include <stdlib.h>
+#endif
 /*
  * uvm2_draw.c — Vectrex beam control as a recorded VIA command stream.
  *
@@ -4015,6 +4019,19 @@ volatile uint32_t uvm2_curve_mux = 0u;
 volatile uint32_t uvm2_curve_mux = 2u;
 #endif
 #define CURVE_MUX   uvm2_curve_mux
+/* CYCLES AFTER THE MUX IS SWITCHED OFF, before ORA=X. 0 on every board, as measured until now.
+ * On the UVMC2 (2026-12-16) the scope showed Y integrating the same DAC as X along a whole curve
+ * -- the S&H left connected, as if the mux-off write (0x81, straight before ORA=X) did not land
+ * where it should; the known stray ORB write that leaves DDRB at 0x81 (uvm2_input.c) is that same
+ * value. A knob to test it: a gap there that changes the picture says the write was misplaced. */
+volatile uint32_t uvm2_curve_muxoff = 0u;
+#define CURVE_MUXOFF uvm2_curve_muxoff
+/* DDRB REWRITTEN DURING A CURVE, to test (2026-12-16, UVMC2): a stray ORB write that lands in
+ * DDRB leaves it 0x81 (uvm2_input.c) -- PB1/PB2, the mux's channel select, inputs and floating,
+ * so the Y S&H is never selected again and Y keeps one speed while X follows the curve: the
+ * diagonals the scope showed. 0: never. 1: once at each curve's start. 2: also after every
+ * piece's T1CH, inside the wait that is there anyway (the piece's time does not change). */
+volatile int32_t uvm2_curve_ddrb;
 #define CURVE_WAIT  6u         /* cycles after T1CH to the next piece: the ramp never stops */
 #define CURVE_LOOK  10         /* pieces of lookahead for Y's backward solution */
 /* BLANK, AND WAIT FOR IT. The SR takes 8 cycles to shift the blank out, and the SDK leaves 12
@@ -4186,9 +4203,14 @@ volatile int32_t uvm2_curve_lead;    /* cycles the beam is lit before a curve's 
                                   * crossings' loss through |y| or y (a vertical leg crosses on
                                   * every piece) -- right in one direction, wrong in the other */
 #  define UVM2_CURVE_ABS 0.f
-#else                /* the UVMC2 (2026-12-11; the debug cartridge: the same, not measured) */
-#  define UVM2_CURVE_WIN 0.3f
-#  define UVM2_CURVE_ABS 12.f
+#else                /* the UVMC2 (2026-12-16, curvebasic: one straight line as a curve beside the
+                      * same line as a stroke, four directions; the debug cartridge: the same, not
+                      * measured). 0.3 and ABS 12 before, set by eye on ENCAJE: they only worked
+                      * against each other. With GAP 1 the window is 8 cycles; RIGHT, LEFT and UP
+                      * came parallel at -4.5 (a negative X lingers ~5 cycles into the next Y's
+                      * window), DOWN with WNEG 9.8 on top (a negative Y lingers ~5 into X's) */
+#  define UVM2_CURVE_WIN (-4.5f)
+#  define UVM2_CURVE_ABS 0.f
 #endif
 volatile float uvm2_curve_win = UVM2_CURVE_WIN;
 /* ABS: X's drift that goes with the SIZE of Y's value and not with its sign, per cent of |y|
@@ -4241,8 +4263,29 @@ int uvm2_curve_clipped;
 #ifndef UVM2_CURVE_WRITE_CYCLES
 #define UVM2_CURVE_WRITE_CYCLES UVM2_CMD_MIN_CYCLES
 #endif
+/* EXTRA CYCLES AFTER EVERY WRITE OF A CURVE'S PIECE (0 on the PiTrex, 1 on the UVMC2). Measured on the UVMC2
+ * (2026-12-16), where a write costs one cycle and not two as on the PiTrex: a straight line drawn
+ * as a curve came out right going right, and diagonal going left (Y pulled down as far as X went)
+ * or up (X pulled up as far as Y went) -- each axis taking the other's DAC value, by its sign, as
+ * Q303's slow turn-off of a negative code would at one write a cycle. Counted in the pieces' time. */
+#ifdef UVM2_PITREX
+volatile uint32_t uvm2_curve_wgap;
+#else
+volatile uint32_t uvm2_curve_wgap = 1u;   /* the UVMC2: LEFT parallel at 1 (2026-12-16) */
+#endif
+/* uvm2_curve_wneg: cycles MORE that a NEGATIVE Y stays in X's window than a positive one (0 on
+ * every board). On the UVMC2 with GAP 1 (2026-12-16, a straight line drawn as a curve against a
+ * stroke beside it): UP (Y positive) came parallel with a window of ~3 cycles, DOWN (negative)
+ * with ~11. XNEG could not stand for it: it also weighs X's OWN negative codes (the code
+ * search below), so 277% there straightened DOWN and shortened LEFT, and bent UP. */
+#ifdef UVM2_PITREX
+volatile float uvm2_curve_wneg;
+#else
+volatile float uvm2_curve_wneg = 9.8f;    /* the UVMC2: DOWN parallel at 9.8 (83 fell short) */
+#endif
 static uint32_t curve_cost(uint32_t gap)
 {
+    gap += uvm2_curve_wgap;
     return gap + 1u < UVM2_CURVE_WRITE_CYCLES ? UVM2_CURVE_WRITE_CYCLES : gap + 1u;
 }
 static int curve_round(float v) { return (int)(v < 0.f ? v - 0.5f : v + 0.5f); }
@@ -4400,8 +4443,67 @@ volatile int32_t uvm2_curve_end_dwell;
  * corner it should meet, while 60-unit arches beside it were right (PiTrex, 2026-12-12). With
  * uvm2_curve_lead the pieces' joints do not show. 0: one curve, however long. */
 volatile float uvm2_curve_max_len;
+/* uvm2_curve_autodir: an OPEN curve with more of its travel going down the tube than up is
+ * drawn from its last point to its first (0 on the PiTrex, 1 on the UVMC2). On the UVMC2 a negative Y code
+ * stays on the DAC ~3x longer than a positive one (2026-12-16, curvebasic: a line drawn as a
+ * curve came parallel to a stroke with X's window at ~3 cycles going up and ~13 going down, and
+ * the downward one rippled): turned round, the same line is drawn with positive codes. A closed
+ * curve (last point within half a unit of the first) is left as it is: either way round, half its
+ * travel goes down. Down is the TUBE's, after uvm2_draw_rotate. */
+#ifdef UVM2_PITREX
+volatile int uvm2_curve_autodir;
+#else
+volatile int uvm2_curve_autodir = 1;      /* the UVMC2: a downward line rippled ~3 units, drawn up none */
+#endif
+#define CURVE_AUTODIR_MAX 256
+#define RUNS_MAX_POINTS 256                  /* = RUNS_MAX, below */                 /* points turned round on the stack; longer: as given */
+
+static int curve_draw_split(const float *x, const float *y, int n);
+static int curve_draw_runs(const float *x, const float *y, int n);
+extern volatile int uvm2_curve_runs;
+
 int uvm2_draw_curve(const float *x, const float *y, int n)
 {
+    if (uvm2_curve_autodir && n >= 2 && n <= CURVE_AUTODIR_MAX) {
+        const float cx = x[n - 1] - x[0], cy = y[n - 1] - y[0];
+        if (cx * cx + cy * cy > 0.25f) {
+            float down = 0.f, up = 0.f;
+            for (int i = 1; i < n; i++) {
+                const float d = s_rotate ? -(x[i] - x[i - 1]) : y[i] - y[i - 1];
+                if (d < 0.f) down -= d; else up += d;
+            }
+            if (down > up) {
+                float rx[CURVE_AUTODIR_MAX], ry[CURVE_AUTODIR_MAX];
+                for (int i = 0; i < n; i++) rx[i] = x[n - 1 - i], ry[i] = y[n - 1 - i];
+                return curve_draw_split(rx, ry, n);
+            }
+        }
+    }
+    return curve_draw_split(x, y, n);
+}
+
+static int curve_draw_split(const float *x, const float *y, int n)
+{
+    if (uvm2_curve_runs && n >= 2 && n <= RUNS_MAX_POINTS) {
+        /* Y runs: cut only at corners (a turn sharper than uvm2_curve_corner), each part one ramp */
+        int a = 0, drawn = 0;
+        for (int k = 1; k < n; k++) {
+            int cut = k == n - 1;
+            if (!cut) {
+                const float ex = x[k] - x[k - 1], ey = y[k] - y[k - 1];
+                const float fx = x[k + 1] - x[k], fy = y[k + 1] - y[k];
+                const float el = __builtin_sqrtf(ex * ex + ey * ey), fl = __builtin_sqrtf(fx * fx + fy * fy);
+                cut = el > 1e-3f && fl > 1e-3f && (ex * fx + ey * fy) / (el * fl) < uvm2_curve_corner;
+            }
+            if (cut) {
+                const int r = curve_draw_runs(x + a, y + a, k - a + 1);
+                if (r < 0) return r;
+                drawn += r;
+                a = k;
+            }
+        }
+        return drawn;
+    }
     const float maxl = uvm2_curve_max_len;
     if (maxl <= 0.f || n < 3) return curve_draw_one(x, y, n);
     int drawn = 0, a = 0;
@@ -4423,8 +4525,8 @@ int uvm2_draw_curve(const float *x, const float *y, int n)
 static int curve_draw_one(const float *x, const float *y, int n)
 {
     if (n < 2) return 0;
-    const float w = (float)(curve_cost(0) + curve_cost(CURVE_MUX) + curve_cost(0));   /* ORA=Y..ORA=X */
-    const float s = (float)(curve_cost(CURVE_MUX) + curve_cost(0));                    /* sampled..ORA=X */
+    const float w = (float)(curve_cost(0) + curve_cost(CURVE_MUX) + curve_cost(CURVE_MUXOFF));   /* ORA=Y..ORA=X */
+    const float s = (float)(curve_cost(CURVE_MUX) + curve_cost(CURVE_MUXOFF));                    /* sampled..ORA=X */
     const float P = w + (float)(curve_cost(0) + curve_cost(0) + curve_cost(CURVE_WAIT));
     /* units -> DAC velocity for one piece; the stage's gains are the tube's axes, so they
      * apply after the rotation, as on every other stroke */
@@ -4469,6 +4571,7 @@ static int curve_draw_one(const float *x, const float *y, int n)
     curve_beam(0, UVM2_CURVE_BLANK);
     uvm2_draw_penup();
     uvm2_draw_move_abs_q4(curve_round(x[0] * 16.f), curve_round(y[0] * 16.f));
+    if (uvm2_curve_ddrb >= 1) uvm2_emit_raw(UVM2_VIA_DDRB, 0x9Fu, 0);
     if (uvm2_curve_preload && uvm2_curve_settle) {
         /* THE Y S&H LOADED WITH THE FIRST PIECE'S Y while the beam settles after its jump (the
          * ramp is off: nothing moves). Under test (2026-12-15): left holding the jump's own Y, a
@@ -4522,8 +4625,11 @@ static int curve_draw_one(const float *x, const float *y, int n)
         /* the window ahead (this piece's ramp still running while the next Y loads) and the one
          * behind (this piece's own Y, loaded while the piece before still ramped) */
         const float gn = 1.f + uvm2_curve_xneg * 0.01f;   /* a negative value's pull on X */
-        const float ahead = !run_end ? y1 * (y1 < 0.f ? gn : 1.f) * (w + uvm2_curve_win) : 0.f;
-        const float behind = !prev_run_end ? y0 * (y0 < 0.f ? gn : 1.f) * (w + uvm2_curve_win) : 0.f;
+        /* + uvm2_curve_wneg cycles where that Y is negative: it stays on the DAC longer */
+        const float ahead = !run_end
+            ? y1 * (y1 < 0.f ? gn : 1.f) * (w + uvm2_curve_win + (y1 < 0.f ? uvm2_curve_wneg : 0.f)) : 0.f;
+        const float behind = !prev_run_end
+            ? y0 * (y0 < 0.f ? gn : 1.f) * (w + uvm2_curve_win + (y0 < 0.f ? uvm2_curve_wneg : 0.f)) : 0.f;
         float x0 = !run_end
             ? (rx[0] * P - f * ahead - (1.f - f) * behind + kx
                + uvm2_curve_abs * 0.01f * __builtin_fabsf(y1) * w) / (P - w)
@@ -4600,14 +4706,14 @@ static int curve_draw_one(const float *x, const float *y, int n)
             const float xl = cross_on ? 0.5f + 2.f * uvm2_curve_cross * scale / (P - w) : 0.5f;
             dith_x = (rx > xl ? xl : rx < -xl ? -xl : rx) * txw;
         }
-        uvm2_emit_raw(UVM2_VIA_PORTA, yc, 0);
+        uvm2_emit_raw(UVM2_VIA_PORTA, yc, (0) + uvm2_curve_wgap);
         /* Port B with bit 7 SET, as every write of the SDK's own: with T1 driving PB7 it does
          * nothing, but the SDK leans on it whenever T1 lets go of PB7 -- a 0 there is the ramp
          * running. The first version wrote 0x00/0x01: the ramp ran from the centre after the
          * curve, a line out of (0,0) on the console (curvetest and Bad Apple, 2026-12-11). */
-        uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, CURVE_MUX);           /* mux on: the S&H follows */
-        uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);                   /* mux off: Y held */
-        uvm2_emit_raw(UVM2_VIA_PORTA, xc, 0);   /* X takes the DAC directly */
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, (CURVE_MUX) + uvm2_curve_wgap);           /* mux on: the S&H follows */
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, (CURVE_MUXOFF) + uvm2_curve_wgap);        /* mux off: Y held */
+        uvm2_emit_raw(UVM2_VIA_PORTA, xc, (0) + uvm2_curve_wgap);   /* X takes the DAC directly */
         prev_xneg = (int8_t)xc < 0;
         /* every piece's ramp is restarted before it runs out, except the last one's: that one
          * gets T1 = one piece, so it is no longer than the others */
@@ -4626,15 +4732,19 @@ static int curve_draw_one(const float *x, const float *y, int n)
             const uint32_t c0 = curve_cost(0);
             const uint32_t lead = (uint32_t)uvm2_curve_lead;
             curve_beam(1, lead > 2 * c0 ? lead - c0 - 1u : 0u);
-            uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
-            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, after);
+            uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, (0) + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, (after) + uvm2_curve_wgap);
         } else if (drawn == 0) {
-            uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
-            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, 1);
+            uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, (0) + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, (1) + uvm2_curve_wgap);
             curve_beam(1, after - 3u);
+        } else if (uvm2_curve_ddrb >= 2 && curve_cost(after) >= curve_cost(0) + 1u) {
+            uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, (0) + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, (0) + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_DDRB, 0x9Fu, (curve_cost(after) - curve_cost(0) - 1u));
         } else {
-            uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
-            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, after);
+            uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, (0) + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, (after) + uvm2_curve_wgap);
         }
         drawn++;
         /* THE CORNER FLAG MOVES WITH ITS PIECE. The first version shifted rx/ry and left rc
@@ -4668,6 +4778,885 @@ static int curve_draw_one(const float *x, const float *y, int n)
     curve_beam(0, 0);                /* and blanked in the books after it, whatever the re-zero did */
     s_rezero_owed = 1;               /* and the next reset does it again, in full (see the flag) */
     return drawn;
+}
+
+/* POLE POSITION'S CURVE (uvm2_draw_xonly): ONE ramp, Y's velocity sampled ONCE, and only X's
+ * rewritten from then on. Read from Pole Position's own VIA writes (GCE 1983; its road edges,
+ * $03FD-$043E: ORA=Y, ORB=0 -- mux on and ramp on --, ORB=1, then ORA = an X from a table every
+ * 67 cycles, 23 times; hardware/curve6809/pole, 2026-12-16). Y is never on the DAC again while X
+ * integrates: no window, no sample-and-hold, nothing of uvm2_draw_curve's Y-sign problem. The
+ * price: Y moves at ONE speed, so the points must come EVENLY SPACED IN Y (y[k] = y[0] + k * dy);
+ * each piece takes the X change to the next point. For a road edge, a hanging rope, a waveform
+ * swept down the screen. Not rotated by uvm2_draw_rotate. Under test.
+ * uvm2_xonly_wait: cycles after each piece's T1CH (its X holds that long; 6 as a curve's pieces). */
+volatile uint32_t uvm2_xonly_wait = 6u;
+/* uvm2_xonly_len: per cent added to both velocities (the PiTrex, 2026-12-16: the shapes came out
+ * shorter than their strokes). uvm2_xonly_cross: units X loses each time its code changes sign
+ * between pieces (uvm2_curve_cross's loss, by Q303), given back on the piece after. Under test. */
+#ifdef UVM2_PITREX
+volatile float uvm2_xonly_len = 17.f;   /* the second console (192.168.1.35), polecurve's four shapes
+                                         * against two fixed strokes and their own stroke copies,
+                                         * by eye, 2026-12-16; C 0 was right on all of them */
+#else
+volatile float uvm2_xonly_len = 17.f;   /* the UVMC2: the same 17 to reach the fixed stroke at the
+                                         * bottom (its vertical stroke copy overshoots that one),
+                                         * once the piece was counted without GAP (2026-12-16) */
+#endif
+#ifdef UVM2_PITREX
+volatile float uvm2_xonly_cross = 0.79f;  /* uvm2_curve_cross's own measurement on this console; NOT
+                                           * yet checked on xonly (its first try had the bugs) */
+#else
+volatile float uvm2_xonly_cross = 1.3f;   /* the UVMC2, scope on X (200 mV/div) along ROAD held at
+                                           * full bend, 2026-12-17: a 1.3-unit step at the X velocity's
+                                           * sign change with C 0; C 1.1 took 1.1 of it, 1.3 all */
+#endif
+int uvm2_draw_xonly(const float *x, const float *y, int n)
+{
+    if (n < 2) return 0;
+    const uint32_t wait = uvm2_xonly_wait;
+    /* the piece's REAL cycles: its writes are emitted without uvm2_curve_wgap, which curve_cost
+     * adds -- counted with it, the UVMC2 (GAP 1) took a piece of 10 cycles for 14 and drew every
+     * shape short: L 60-68 to reach its strokes (polecurve, 2026-12-16) */
+    const uint32_t c0 = 1u < UVM2_CURVE_WRITE_CYCLES ? UVM2_CURVE_WRITE_CYCLES : 1u;
+    const uint32_t cw = wait + 1u < UVM2_CURVE_WRITE_CYCLES ? UVM2_CURVE_WRITE_CYCLES : wait + 1u;
+    const float P = (float)(c0 + c0 + c0 + cw);
+    const float scale = DRAW_SCALE ? (float)DRAW_SCALE : CURVE_SCALE;
+    const float len = 1.f + uvm2_xonly_len * 0.01f;
+    float gx = scale / P * len, gy = scale / P * len;
+    if (s_stage_on) gx *= (float)s_stage_wq / 65536.f, gy *= (float)s_stage_hq / 65536.f;
+    const float dy = (y[n - 1] - y[0]) / (float)(n - 1);
+    const uint8_t yc = curve_clip(dy * gy);
+    const float lc = uvm2_xonly_cross * scale / P;   /* the crossing's loss, in codes for a piece */
+    int prev_neg = 0;                                /* the last X code's sign bit */
+
+    extend_stroke_t1ch();
+    curve_beam(0, UVM2_CURVE_BLANK);
+    uvm2_draw_penup();
+    uvm2_draw_move_abs_q4(curve_round(x[0] * 16.f), curve_round(y[0] * 16.f));
+    /* Y into the sample-and-hold while the beam settles, then never again */
+    uvm2_emit_raw(UVM2_VIA_PORTA, yc, 0);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, uvm2_curve_settle ? uvm2_curve_settle : 2u);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);
+    float carry = 0.f;                       /* X's rounding, carried to the next piece */
+    int32_t last_t1 = (int32_t)P + uvm2_curve_tail;
+    if (last_t1 < 2) last_t1 = 2;
+    if (last_t1 > 255) last_t1 = 255;
+    for (int k = 0; k < n - 1; k++) {
+        float want = (x[k + 1] - x[k]) * gx + carry;
+        /* THE SIGN BIT, ONCE. Where X's velocity goes through zero the rounding alternated -1 and
+         * 0 for several pieces, and every -1 -> 0 is a crossing that loses (Q303 keeps the sign
+         * bit ~0.65 us): a ROAD whose bottom swung right rippled exactly where its X velocity
+         * changed sign (polecurve, PiTrex, 2026-12-16; C did not cure it). So the code keeps the
+         * last one's sign until what is asked is a whole code past zero, the rest carried; 0
+         * counts with the positives, as the DAC's sign bit does. */
+        int c = (int)curve_round(want);
+        if (prev_neg && c >= 0 && want < 1.f) c = -1;
+        else if (!prev_neg && c < 0 && want > -1.f) c = 0;
+        /* a negative code followed by a positive one loses lc towards -X: asked for more */
+        if (prev_neg && c >= 0) c = (int)curve_round(want + lc);
+        const uint8_t xc = curve_clip((float)c);
+        carry = want - (float)(int8_t)xc + (prev_neg && c >= 0 ? lc : 0.f);
+        if (carry > 2.f) carry = 2.f; else if (carry < -2.f) carry = -2.f;
+        prev_neg = (int8_t)xc < 0;
+        uvm2_emit_raw(UVM2_VIA_PORTA, xc, 0);
+        const uint32_t t1 = k == n - 2 ? (uint32_t)last_t1 : 255u;
+        uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
+        if (k == 0) {
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, 1);
+            curve_beam(1, wait > 3u ? wait - 3u : 0u);
+        } else {
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, wait);
+        }
+    }
+    {   /* as uvm2_draw_curve: blank as the last piece's ramp runs out */
+        int32_t end = last_t1 - (int32_t)(wait + 1u) + uvm2_curve_off;
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, (uint32_t)(end < 2 ? 2 : end > 255 ? 255 : end));
+    }
+    s_portb = 0x81u;
+    curve_beam(0, UVM2_CURVE_BLANK);
+    vx_t1cl_forget();
+    uvm2_draw_invalidate();
+    uvm2_draw_reset();
+    curve_beam(0, 0);
+    s_rezero_owed = 1;
+    return n - 1;
+}
+
+/* BENT STROKES (uvm2_draw_bent): a smooth path drawn by the rules that make STROKES work on every
+ * console, and nothing else.
+ *
+ * Why (2026-12-17): the same ABISAL image closed its curves on one console and not on another.
+ * On the second, when the DAC goes from a negative code to one >= 0, it gives (new - 128) for
+ * ~2.2 us -- Q303 holding the sign bit -- measured on VOUT against E: 2.35 us for a new value of
+ * 1, 2.16 for 30, ~1.7 for 100 (hardware/uvm2/tramos/scope/sp_*). Every curve method so far
+ * changed the DAC WHILE THE RAMP RAN and loaded the Y hold in 1-3 cycles: the length of that
+ * pulse went straight into the picture, and its length is the console's. Strokes never see it:
+ * the SDK writes their Y and X with the ramp stopped and waits longer than the pulse.
+ *
+ * So, two rules:
+ *  1. Y is written ONLY with the ramp stopped, held connected longer than the pulse. A path is
+ *     cut into SEGMENTS of one Y velocity each; between two, the ramp stops (beam blanked) and
+ *     starts again from where the beam is -- no re-zero, as consecutive strokes.
+ *  2. Inside a segment only X changes, and never from a negative code to one >= 0 (that step is
+ *     the pulse). A segment ends where X's velocity would have to make it; the next segment
+ *     loads its X with the ramp stopped and waits the pulse out before starting.
+ * A STEEP segment (|dx/dy| <= BENT_STEEP) is drawn by HEIGHT: Y at one speed, each piece's X
+ * aimed at where the path is at the height the beam will have -- exact for any shape that keeps
+ * Y's direction (Pole Position's way). A FLAT one by LENGTH: Y at the chord's speed, cut until
+ * the path stays within BENT_TOL of that chord.
+ *
+ * The constants are measurements or the beam's own resolution, none to be tuned per console. */
+#define BENT_SIGN_PULSE_CYCLES 4u   /* 2.35 us, the longest measured, in E cycles (0.667 us), up */
+/* Y's window, as a stroke's (vectrex-draw emit.rs: ORB=0 with gap 10*E, a window of 11): the hold's
+ * time constant is ~1.8 us = 2.7 cycles, so 11 cycles leave ~2% of the old Y. The first try held 6
+ * (~11% left): after a move with Y 122 the stadium's first segment drifted ~4 units (2026-12-17). */
+#define BENT_HOLD_CYCLES 11u
+/* RAMP stays shut ~1.2 us past T1's count (tramos' scope fit, tools/uvm2_runs_replay.c TAIL_US,
+ * at its 0.4165 us a cycle): ~2.9 cycles more of the last piece's velocities when a segment
+ * stops. Left out, a segment ending fast overshot ~2 units in the simulator (ENCAJE's left
+ * figure, X 110 on the last piece). Counted in the model; the wait after it is unchanged. */
+#define BENT_RAMP_TAIL 2.9f
+/* A RUNNING join's window, short: there is no sign step to wait out (the join was chosen for
+ * that), only the hold to charge, and it charges fast -- lengthening the strokes' Y window from 2
+ * to 14 cycles changed nothing on the console (vectrex-draw emit.rs, 2026-08-18), and the
+ * simulator's hold, fitted on the scope, charges with 0.3 us (~0.7 cycles). runs wrote Y in
+ * 2 + 1 cycles and matched. The long window (11) made X integrate the new Y ~13 cycles at every
+ * running join: the beam slowed at the corner and left a dot, as a stop did (2026-12-17). */
+#define BENT_RUN_WINDOW 2u
+#define BENT_HOLD_TAU 0.7f          /* the hold's time constant, cycles (0.3 us, the simulator's fit) */
+#define BENT_TOL   0.5f             /* units: half the smallest step a coordinate has */
+#define BENT_XMAX  110.f            /* codes: X's velocity with room for the offset and the carry */
+#define BENT_STEEP 4.f              /* |dx/dy| a by-height segment starts at: ~14 degrees off horizontal */
+#define BENT_STEEP_MAX 16.f         /* and carries on to: Y's code still ~7 with X at BENT_XMAX */
+#define BENT_MAX   256              /* points */
+#define BENT_SEG_MAX 64             /* segments */
+#define BENT_PIECE_WAIT 6u          /* cycles after each piece's T1CH (as uvm2_draw_xonly's) */
+/* A segment ends as a stroke does (vectrex-draw emit.rs, draw_line: wait_ramp(..., e(4) +
+ * blank_settle)): the beam stays lit 4 + uvm2_blank_settle_e cycles after T1 runs out -- the beam
+ * still arriving. The first console try blanked 2 cycles after the ramp: every join between two
+ * segments a gap (ENCAJE on the UVMC2, 2026-12-17). The stroke's own measured value, no new one. */
+#define BENT_END_LIT (4u + (uint32_t)(uvm2_blank_settle_e > 0 ? uvm2_blank_settle_e : 0))
+/* Swept on the console (ENCAJE, UVMC2, 2026-12-17), 2/4/8/12/16 cycles: the joins after a slow
+ * segment close at any of them; the stadium's corners, after a fast one (X ~70 codes), stay open
+ * up to 12 and close at 16 -- what the deflection still owes is its lag times the speed. 16 is
+ * the stroke's own end (4 + blank_settle 12), and so is the dot it leaves at a corner. */
+
+/* what DAC code 0 moves (codes). The console's analog, not the cartridge's: the same on the
+ * UVMC2 and the PiTrex, both of which leave the zero reference (C305) at 0. X +0.84 from runs'
+ * own measurement (tramos, UVMC2, second console). */
+#ifdef UVM2_PITREX
+#define BENT_OFF_X 0.f     /* on test (2026-12-17): its Y came out ~0, not the UVMC2's, so X too */
+#else
+#define BENT_OFF_X 0.84f
+#endif
+/* uvm2_bent_off_y: what Y's DAC code 0 moves with Y loaded as a stroke's (ramp stopped), in
+ * HUNDREDTHS of a code -- an int, so wifimem.py and ENCAJE's "BENT OY" knob can set it -- tuned
+ * by hand on the scope (2026-12-17). runs' 210 was measured with Y rewritten while the ramp ran,
+ * another condition. Measured so far:
+ *   UVMC2, second console: 105 from two photos (210 ends ~4 units low, 0 ~4 high), within
+ *   +-1.4 codes on the scope; by eye 95 closes best: 95.
+ *   PiTrex, same console, scope on IC303 pins 1 (Y) and 14 (X), ENCAJE's stadium alone: 0 ends
+ *   +1.9 codes low, -60 ends 1.7-2.0 codes high; -30 and -15 both within +-1 code on the scope
+ *   (its noise), and by eye -30 overlaps, -15 closes: -15. Not the console's alone:
+ *   what makes the two cartridges differ is open (2 bus cycles a write on the PiTrex). */
+#ifdef UVM2_PITREX
+volatile int uvm2_bent_off_y = -15;
+#else
+volatile int uvm2_bent_off_y = 95;
+#endif
+#define BENT_OFF_Y ((float)uvm2_bent_off_y * 0.01f)
+
+/* uvm2_bent_min_gap: the least gap bent gives any write (0 on every board). 1 makes the UVMC2
+ * write as the PiTrex does, two cycles a command (cost max(1 + gap, 2)): a test of whether the
+ * write timing is what moves Y's offset between the two cartridges (95 vs -15, same console). */
+volatile uint32_t uvm2_bent_min_gap;
+static uint32_t bent_gap(uint32_t gap)
+{
+    return gap < uvm2_bent_min_gap ? uvm2_bent_min_gap : gap;
+}
+static uint32_t bent_write_cycles(uint32_t gap)
+{
+    const uint32_t c = 1u + bent_gap(gap);
+    return c < UVM2_CMD_MIN_CYCLES ? UVM2_CMD_MIN_CYCLES : c;
+}
+#define bent_emit(reg, val, gap) uvm2_emit_raw((reg), (val), bent_gap(gap))
+
+int uvm2_draw_bent(const float *xi, const float *yi, int n)
+{
+    if (n < 2) return 0;
+    if (n > BENT_MAX) n = BENT_MAX;
+    /* static: ~4 KB, and a game's stack is 2 KB (StackSize 0x800) -- on the stack this ran over
+     * it and the UVMC2 froze before the first frame (2026-12-17). Drawing is one core's job. */
+    static float px[BENT_MAX], py[BENT_MAX], cum[BENT_MAX];
+    for (int i = 0; i < n; i++) {
+        px[i] = s_rotate ? yi[i] : xi[i];
+        py[i] = s_rotate ? -xi[i] : yi[i];
+        cum[i] = i ? cum[i - 1] + __builtin_sqrtf((px[i] - px[i - 1]) * (px[i] - px[i - 1]) +
+                                                  (py[i] - py[i - 1]) * (py[i] - py[i - 1])) : 0.f;
+    }
+    if (cum[n - 1] < 0.5f) return 0;
+
+    /* a piece: ORA=X, T1CL, T1CH + its wait, in real cycles */
+    const float P = (float)(bent_write_cycles(0) * 2u + bent_write_cycles(BENT_PIECE_WAIT));
+    const float scale = DRAW_SCALE ? (float)DRAW_SCALE : CURVE_SCALE;
+    float kx = scale, ky = scale;                   /* code x cycles per unit */
+    if (s_stage_on) kx *= (float)s_stage_wq / 65536.f, ky *= (float)s_stage_hq / 65536.f;
+    const float step = UVM2_CURVE_STEP;             /* units a piece, for the brightness */
+    const float ox = BENT_OFF_X, oy = BENT_OFF_Y;
+
+    /* THE SEGMENTS: [a, b] point indices, steep or flat */
+    static int sa[BENT_SEG_MAX], sb[BENT_SEG_MAX], steep[BENT_SEG_MAX];
+    int ns = 0;
+    {
+        int a = 0;
+        while (a < n - 1 && ns < BENT_SEG_MAX) {
+            const float dx0 = px[a + 1] - px[a], dy0 = py[a + 1] - py[a];
+            const int st = __builtin_fabsf(dx0) <= BENT_STEEP * __builtin_fabsf(dy0);
+            const int ysg = dy0 > 0.f, xneg = dx0 < 0.f;
+            int b = a + 1;
+            while (b < n - 1) {
+                const float dx = px[b + 1] - px[b], dy = py[b + 1] - py[b];
+                if (__builtin_fabsf(dx) + __builtin_fabsf(dy) < 1e-4f) { b++; continue; }
+                /* a steep segment carries on while Y keeps its way and X can still follow
+                 * (BENT_STEEP_MAX); a flat one while the chord holds (below). Cutting at every
+                 * steep/flat flip made a corner a row of 1-piece segments, each join a mark on
+                 * the tube: dashes round the stadium's ends (2026-12-17). */
+                if (st && __builtin_fabsf(dx) > BENT_STEEP_MAX * __builtin_fabsf(dy)) break;
+                if (st && (dy > 0.f) != ysg) break;              /* by height: Y keeps its direction */
+                if (xneg && dx > 1e-4f) break;                   /* rule 2: no X from - to + */
+                if (!st) {                                       /* by length: within BENT_TOL of the chord */
+                    const float L = cum[b + 1] - cum[a];
+                    int ok = 1;
+                    for (int k = a + 1; k <= b; k++) {
+                        const float f = (cum[k] - cum[a]) / L;
+                        if (__builtin_fabsf(py[a] + (py[b + 1] - py[a]) * f - py[k]) > BENT_TOL) { ok = 0; break; }
+                    }
+                    if (!ok) break;
+                }
+                b++;
+            }
+            sa[ns] = a, sb[ns] = b, steep[ns] = st, ns++;
+#ifdef UVM2_HOST
+            if (getenv("BENT_DEBUG")) fprintf(stderr, "seg %d: %s pts %d..%d (%.1f,%.1f)->(%.1f,%.1f)\n", ns - 1, st ? "steep" : "flat ", a, b, px[a], py[a], px[b], py[b]);
+#endif
+            a = b;
+        }
+    }
+
+    /* EACH SEGMENT'S Y CODE, AND WHICH JOINS NEED NO STOP. A join can change Y with the ramp
+     * running when the DAC goes X -> Y -> X without a step from a negative code to one >= 0 --
+     * the step that makes the sign pulse (~2.2 us on the second console, 0.67 on the first). That
+     * is: the last X of the segment before, the new Y and the first X of the new segment all
+     * negative, or all >= 0. Up-right and down-left moves join so; up-left and down-right stop.
+     * On the console (ENCAJE, UVMC2, 2026-12-17) against every join stopping: both close, and
+     * the running joins' corners look better -- once their window was short (BENT_RUN_WINDOW). */
+    static uint8_t syc[BENT_SEG_MAX];
+    static int8_t snp[BENT_SEG_MAX], sneg0[BENT_SEG_MAX], sneg1[BENT_SEG_MAX], srun[BENT_SEG_MAX];
+    for (int g = 0; g < ns; g++) {
+        const int a = sa[g], b = sb[g];
+        const float L = cum[b] - cum[a];
+        int np = (int)(L / step + 0.999f);
+        if (np < 1) np = 1;
+        if (np > 127) np = 127;
+        snp[g] = (int8_t)np;
+        /* Y's code: the time np pieces take, Y over it */
+        float vy = (py[b] - py[a]) * ky / ((float)np * P);
+        if (steep[g]) {
+            /* by height: slow enough that X can follow the steepest point */
+            float maxr = 0.f;
+            for (int k = a; k < b; k++) {
+                const float dy = __builtin_fabsf(py[k + 1] - py[k]);
+                if (dy > 1e-4f) { const float r = __builtin_fabsf(px[k + 1] - px[k]) / dy; if (r > maxr) maxr = r; }
+            }
+            const float vmax = BENT_XMAX / (maxr > 1e-3f ? maxr : 1e-3f);
+            if (__builtin_fabsf(vy) > vmax) vy = vy > 0.f ? vmax : -vmax;
+        }
+        uint8_t yc = curve_clip(vy - oy);
+        if (steep[g]) {
+            /* by height, Y MUST move the segment's way: with DAC code 0 moving oy, a slow
+             * descent rounded to a code that climbs (vy -0.1 -> code -2 -> +0.1) and the piece
+             * loop never reached the end (the UVMC2 froze, 2026-12-17) */
+            const int up = py[b] > py[a];
+            int c = (int)(int8_t)yc;
+            while (up ? (float)c + oy < 1.f : (float)c + oy > -1.f) c += up ? 1 : -1;
+            yc = curve_clip((float)c);
+        }
+        syc[g] = yc;
+        /* X's sign at the segment's two ends: the first and the last move that has an X */
+        int s0 = 0, s1 = 0;
+        for (int k = a; k < b; k++) { const float d = px[k + 1] - px[k]; if (__builtin_fabsf(d) > 1e-4f) { s0 = d < 0.f; break; } }
+        for (int k = b; k > a; k--) { const float d = px[k] - px[k - 1]; if (__builtin_fabsf(d) > 1e-4f) { s1 = d < 0.f; break; } }
+        sneg0[g] = (int8_t)s0, sneg1[g] = (int8_t)s1;
+    }
+    for (int g = 0; g < ns; g++) {
+        const int yneg = (int8_t)syc[g] < 0;
+        srun[g] = (int8_t)(g > 0 && sneg1[g - 1] == yneg && sneg0[g] == yneg);
+#ifdef UVM2_HOST
+        if (getenv("BENT_DEBUG")) fprintf(stderr, "seg %d: Y %d np %d X %s..%s %s\n", g, (int)(int8_t)syc[g], snp[g], sneg0[g] ? "-" : "+", sneg1[g] ? "-" : "+", srun[g] ? "JOINS RUNNING" : "starts stopped");
+#endif
+    }
+
+    extend_stroke_t1ch();
+    curve_beam(0, UVM2_CURVE_BLANK);
+    uvm2_draw_penup();
+    uvm2_draw_move_abs_q4(curve_round(xi[0] * 16.f), curve_round(yi[0] * 16.f));
+
+    float ax = px[0], ay = py[0];                   /* where the beam is, units */
+    int dac_neg = 0;                                /* the DAC's last code was negative */
+    int pieces = 0;
+    float vyr_prev = 0.f;                           /* Y's velocity in the hold, codes */
+    for (int g = 0; g < ns; g++) {
+        const int a = sa[g], b = sb[g];
+        const float L = cum[b] - cum[a];
+        const int np = snp[g];
+        uint8_t yc = syc[g];
+        if (!steep[g]) {
+            /* a flat segment's Y from where the beam IS, not from the path's point: after a
+             * running join the steep segment before ends up to a piece past its end (its last
+             * piece cannot be cut short), and a chord drawn from the path's point carried that
+             * offset all along -- ENCAJE's left figure closed 2.8 off in the simulator. The sign
+             * stays the one the join was chosen for. */
+            const int yneg = (int8_t)yc < 0;
+            int c = curve_round((py[b] - ay) * ky / ((float)np * P) - oy);
+            if (yneg && c > -1) c = -1;
+            if (!yneg && c < 0) c = 0;
+            yc = curve_clip((float)c);
+        }
+        const float vyr = (float)(int8_t)yc + oy;   /* what Y really moves, codes */
+        const int run_in = srun[g], run_out = g + 1 < ns && srun[g + 1];
+        /* RULE 2: X may go from >= 0 to < 0 inside a segment, never back (the cut saw to that);
+         * a segment that joins running keeps its X on the join's side at that end */
+        int xneg_now = run_in ? sneg0[g] : 0;
+        const int xpos_all = !sneg0[g] && !sneg1[g] && (run_in || run_out);
+        int first = !run_in;
+
+        if (!run_in) {
+            /* RULE 1: the ramp is stopped here (the start, or the last segment ran out and
+             * blanked). Y into the hold, connected longer than the pulse a crossing could make. */
+            bent_emit(UVM2_VIA_PORTA, yc, 0);
+            bent_emit(UVM2_VIA_PORTB, 0x80u, BENT_HOLD_CYCLES);
+            bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+            dac_neg = (int8_t)yc < 0;
+        } else {
+            /* A RUNNING JOIN: the ramp goes on (T1 re-armed at 255 by the last piece), Y goes to
+             * the DAC and into the hold with the same window as a stopped one. Meanwhile X
+             * integrates the DAC -- the new Y -- and Y's hold moves from the old velocity to the
+             * new with its time constant. Both go into the model; the next pieces aim at the path
+             * from where the model says the beam is, so the window is a known detour. No sign
+             * step: the join was chosen for it. */
+            const float w = (float)(bent_write_cycles(0) + bent_write_cycles(BENT_RUN_WINDOW) + bent_write_cycles(0));
+            bent_emit(UVM2_VIA_PORTA, yc, 0);
+            bent_emit(UVM2_VIA_PORTB, 0x80u, BENT_RUN_WINDOW);
+            bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+            dac_neg = (int8_t)yc < 0;
+            const float tau = BENT_HOLD_TAU;
+            const float t_old = (float)bent_write_cycles(0) + tau;   /* the old Y, until the hold turns */
+            ax += ((float)(int8_t)yc + ox) * w / kx;
+            ay += (vyr_prev * t_old + vyr * (w - t_old)) / ky;
+        }
+
+        float carry = 0.f;
+        float s_at = cum[a];
+        int k = a;                                   /* the path's segment being followed */
+        for (int guard = 0;; guard++) {
+            /* where this piece should end */
+            float tx, ty, T = P;
+            int last = guard >= 4 * np + 64;         /* never hang a frame on a model gone wrong */
+            if (last) {
+                tx = px[b], ty = py[b];
+            } else if (steep[g]) {
+                ty = ay + vyr * P / ky;
+                const int up = py[b] > py[a];
+                if ((up && ty >= py[b]) || (!up && ty <= py[b])) {
+                    /* a running join's last piece cannot be cut short: it runs P, aimed at the
+                     * end, and the next segment picks up from where the model leaves it */
+                    if (!run_out) T = (py[b] - ay) * ky / vyr - BENT_RAMP_TAIL;
+                    else ty = ay + vyr * P / ky;
+                    tx = px[b], last = 1;
+                    if (!run_out) ty = py[b];
+                } else {
+                    while (k < b - 1 && (up ? py[k + 1] < ty : py[k + 1] > ty)) k++;
+                    const float d = py[k + 1] - py[k], f = __builtin_fabsf(d) > 1e-6f ? (ty - py[k]) / d : 1.f;
+                    tx = px[k] + (px[k + 1] - px[k]) * f;
+                }
+            } else {
+                s_at += L / (float)np;
+                if (s_at >= cum[b] - 1e-3f) {
+                    s_at = cum[b], last = 1;
+                    if (!run_out) T = P - BENT_RAMP_TAIL;   /* the tail makes up the rest */
+                }
+                while (k < b - 1 && cum[k + 1] < s_at) k++;
+                const float l = cum[k + 1] - cum[k], f = l > 1e-6f ? (s_at - cum[k]) / l : 1.f;
+                tx = px[k] + (px[k + 1] - px[k]) * f;
+                ty = ay + vyr * P / ky;              /* Y moves at its code's pace, the chord's */
+            }
+            if (T < 2.f) T = 2.f;
+            const float Tm = last && !run_out ? T + BENT_RAMP_TAIL : T;   /* what the piece moves */
+            float want = (tx - ax) * kx / Tm - ox + carry;
+            int c = curve_round(want);
+            if (xneg_now && c > -1) c = -1;          /* RULE 2: once negative, negative */
+            if (xpos_all && c < 0) c = 0;            /* and a + segment that joins running stays + */
+            if (c < 0) xneg_now = 1;
+            if (c > BENT_XMAX) c = (int)BENT_XMAX;
+            if (c < -BENT_XMAX) c = -(int)BENT_XMAX;
+            const uint8_t xc = (uint8_t)(int8_t)c;
+            carry = want - (float)c;
+            if (carry > 2.f) carry = 2.f; else if (carry < -2.f) carry = -2.f;
+            const int crosses = dac_neg && c >= 0;
+            bent_emit(UVM2_VIA_PORTA, xc, first && crosses ? BENT_SIGN_PULSE_CYCLES : 0u);
+            dac_neg = c < 0;
+            const int stop = last && !run_out;       /* the ramp ends with this piece */
+            int32_t t1l = (int32_t)(T + 0.5f);
+            if (t1l < 2) t1l = 2;
+            if (t1l > 255) t1l = 255;
+            const uint32_t t1 = stop ? (uint32_t)t1l : 255u;
+            bent_emit(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
+            if (first) {
+                bent_emit(UVM2_VIA_T1CH, 0, 1);
+                /* from this T1CH to the next: T1CH (2 cycles), the beam write (1 + gap), the next
+                 * ORA and T1CL (1 each) -- made P, as every other piece; a one-piece segment
+                 * waits its whole ramp here */
+                curve_beam(1, stop ? t1 + BENT_END_LIT : (uint32_t)P - 5u);
+                first = 0;
+            } else {
+                bent_emit(UVM2_VIA_T1CH, 0, stop ? t1 + BENT_END_LIT + 1u : BENT_PIECE_WAIT);
+            }
+#ifdef UVM2_HOST
+            if (getenv("BENT_DEBUG")) fprintf(stderr, "   piece seg %d T %.1f X %d (want %.1f) Y %d -> model (%.1f,%.1f) aim (%.1f,%.1f)%s\n", g, T, c, want, (int)(int8_t)yc, ax + ((float)c + ox) * T / kx, ay + vyr * T / ky, tx, ty, last ? (stop ? " LAST" : " LAST->running join") : "");
+#endif
+            ax += ((float)c + ox) * Tm / kx;
+            ay += vyr * Tm / ky;
+            pieces++;
+            if (last) break;
+        }
+        vyr_prev = vyr;
+        /* the ramp has run out (the last T1CH waited it): blank, and the next segment starts */
+        if (!run_out) curve_beam(0, 2u);
+    }
+    s_portb = 0x81u;
+    vx_t1cl_forget();
+    uvm2_draw_invalidate();
+    uvm2_draw_reset();
+    curve_beam(0, 0);
+    s_rezero_owed = 1;
+    return pieces;
+}
+
+/* Y RUNS (uvm2_curve_runs): Pole Position's way made general. Every piece rewrites X, as
+ * uvm2_draw_xonly does; Y is rewritten ONLY when the one held would land more than uvm2_curve_ytol
+ * units off the path by the piece's end -- a run of constant Y velocity, then the next. A
+ * curve that goes on down or up at a steady rate is one run (xonly exactly); a circle is a few
+ * runs at its sides and short ones round its top and bottom. Only the pieces that write Y carry
+ * the window (X integrating the new Y while it is on the DAC, ~3 cycles for a positive Y and ~13
+ * for a negative one on the UVMC2 -- uvm2_curve_win, uvm2_curve_wneg), so what was an error on
+ * every piece is now one at a few places. Why: uvm2_draw_curve wrote Y on every piece, and on the
+ * UVMC2 every piece paid the window: diagonals, ripple, open figures (2026-12-16); the same shapes
+ * through uvm2_draw_xonly came out right. The path is tracked in TIME: each piece asks for where
+ * the beam should be when it ends, from where it is, so the rounding and the runs' held Y never
+ * add up. Under test (1 on the UVMC2, 0 on the PiTrex: uvm2_draw_curve as it was). */
+#ifdef UVM2_PITREX
+volatile int uvm2_curve_runs;
+#else
+volatile int uvm2_curve_runs = 1;
+#endif
+volatile float uvm2_curve_ytol = 0.5f;     /* units the held Y may land off before it is rewritten */
+volatile float uvm2_curve_ylook = 1.f;
+volatile float uvm2_curve_ypiece = 100.f;
+/* RUNS' OWN CONSTANTS, EACH MEASURED ALONE on the UVMC2 (tramos' probes, 2026-12-17: a ramp
+ * per DAC code, the same Y rewritten N times inside one ramp, strokes of known length; scope on
+ * the integrators IC303 pins 14 and 1, on the DAC IC304 pin 1 and on RAMP IC305 pin 6). Fitted
+ * together, constants like these covered for one another: the window (WIN/WNEG) was the sign
+ * bit's pulse in disguise, and every curve "fixed" one octant and broke another. Checked as a
+ * whole on tools/uvm2_runs_replay.c, which plays the real list through these measurements and
+ * matched the console within 0.6 units, and then on the console: every octant at radius 40
+ * and 20 within ~2 units, as close as the same arcs drawn with strokes.
+ *
+ * off_x / off_y: what DAC code 0 really moves, in codes. X +0.84 (code c moves as c + 0.84 from
+ *   -20 to +20); Y +2.1 (the hold adds its own to the DAC's).
+ * cross: units X goes towards -X at every DAC step from a negative code to one >= 0, whether
+ *   X to X, X to a new Y or a new Y to X: Q303 keeps the sign bit on ~0.67 us after PA7 falls
+ *   and the DAC gives c - 128 meanwhile (IC304 pin 1: -9 to +9 read ~-50 for 0.5-0.75 us).
+ *   Measured 1.35 with a fixed X and a fixed Y, either way round. ONLY BOOKED: the pieces after
+ *   win it back at their own pace; given back by the piece's own code, a short piece took ~20
+ *   codes at once, flipped sign and crossed again.
+ * win / wneg: cycles added to the model's Y write (w) for the time the new Y stays on the DAC.
+ *   Measured 3.33 us of a write that lengthens the ramp 3.75: the model's w as it is, both
+ *   signs alike (0 and 0).
+ * len: per cent on both velocities. The scale itself measured right (a unit is ~152 code x
+ *   cycles, DRAW_SCALE); what this makes up is the model counting 4 cycles of writes per piece
+ *   where the scope sees 3.1 -- worth ~8% on the short pieces runs uses. */
+#ifdef UVM2_PITREX
+volatile float uvm2_runs_off_x, uvm2_runs_off_y, uvm2_runs_cross, uvm2_runs_win, uvm2_runs_wneg;
+volatile float uvm2_runs_len;
+#else
+volatile float uvm2_runs_off_x = 0.84f, uvm2_runs_off_y = 2.1f, uvm2_runs_cross = 1.35f;
+volatile float uvm2_runs_win, uvm2_runs_wneg, uvm2_runs_len = 8.f;
+#endif
+/* uvm2_runs_yup / uvm2_runs_ydn: per cent added to the run-drawn curves' Y codes going up / down.
+ * EMPIRICAL, cause not found: ENCAJE's stadium at the centre of the second UVMC2 console
+ * (2026-12-18, scope on IC303 pins 14/1) went down 41 of 40 and up only 37 of 40, closing 4 low;
+ * with the hold (C304) and the zero reference (C305) held still on the scope the Y integrator
+ * still moved up to ~+0.3 u/us at a ramp's start, fading in ~150 us -- not the hold, not the
+ * reference, not C312's memory (modelled; it does not close the stadium). Both start at 0:
+ * tune them on the console against a closed figure (ENCAJE's knobs Y UP / Y DN). */
+volatile float uvm2_runs_yup, uvm2_runs_ydn;
+/* uvm2_runs_yonce: > 0 draws every STEEP stretch of a run-drawn curve with ONE Y write: Y at a
+ * constant speed, the shape given by X alone, piece by piece, at the height the beam has reached.
+ * A stretch is steep where Y keeps one direction and |dx/dy| stays under this value (4: within
+ * ~76 degrees of vertical). Why (ENCAJE's stadium, 2026-12-18): RUNS rewrote Y every second piece
+ * round a radius-20 arc, and in each rewrite's window the X integrator integrates the Y code on the
+ * DAC -- the beam went left at -30 and the next X piece brought it back at +16..+33: the sides
+ * rippled sideways. With one Y there is one window per stretch. 0: off. */
+volatile float uvm2_runs_yonce;
+volatile int uvm2_curve_ywrites_last;
+/* uvm2_curve_keep 1 (a TEST): a run-drawn curve leaves the beam where it ends, with no re-zero */
+volatile int uvm2_curve_keep;      /* Y writes in the last run-drawn curve (a probe) */
+
+#define RUNS_MAX 256                        /* points of one run-drawn path (more: the old path) */
+
+static int curve_draw_runs(const float *xi, const float *yi, int n)
+{
+    if (n < 2) return 0;
+    /* the points on the tube's axes, and their running length */
+    float px[RUNS_MAX], py[RUNS_MAX], cum[RUNS_MAX];
+    if (n > RUNS_MAX) n = RUNS_MAX;
+    for (int i = 0; i < n; i++) {
+        px[i] = s_rotate ? yi[i] : xi[i];
+        py[i] = s_rotate ? -xi[i] : yi[i];
+        cum[i] = 0.f;
+        if (i) {
+            const float dx = px[i] - px[i - 1], dy = py[i] - py[i - 1];
+            cum[i] = cum[i - 1] + __builtin_sqrtf(dx * dx + dy * dy);
+        }
+    }
+    const float total = cum[n - 1];
+    if (total < 0.5f) return 0;
+
+    /* cycles: an X piece (ORA=X, T1CL, T1CH + wait), emitted without GAP as xonly's; a Y piece
+     * adds ORA=Y and the mux on and off, with GAP, as uvm2_draw_curve's */
+    const uint32_t wait = uvm2_xonly_wait;
+    const uint32_t c0 = 1u < UVM2_CURVE_WRITE_CYCLES ? UVM2_CURVE_WRITE_CYCLES : 1u;
+    const uint32_t cw = wait + 1u < UVM2_CURVE_WRITE_CYCLES ? UVM2_CURVE_WRITE_CYCLES : wait + 1u;
+    const float Px = (float)(c0 + c0 + c0 + cw);
+    /* the Y write's cycles as the model counts them, times uvm2_curve_ypiece: what they really
+     * take against an X piece is not measured yet (a ROAD X piece took ~3 us on the scope where
+     * 6.7 were modelled), and a wrong ratio between the two kinds of piece drifts the figure */
+    const float w = (float)(curve_cost(0) + curve_cost(CURVE_MUX) + curve_cost(CURVE_MUXOFF))
+                  * uvm2_curve_ypiece * 0.01f;
+    const float Py = w + Px;
+    const float scale = DRAW_SCALE ? (float)DRAW_SCALE : CURVE_SCALE;
+    const float len = 1.f + uvm2_runs_len * 0.01f;
+    float kx = scale * len, ky = scale * len;      /* codes x cycles per unit */
+    if (s_stage_on) kx *= (float)s_stage_wq / 65536.f, ky *= (float)s_stage_hq / 65536.f;
+    /* the beam as fast as uvm2_draw_curve's (UVM2_CURVE_STEP every Py), for the same brightness */
+    const float step = UVM2_CURVE_STEP * Px / Py;  /* units an X piece advances */
+    const float look = uvm2_curve_ylook;           /* pieces a new Y aims past its own */
+    const float lcu = uvm2_runs_cross;             /* X's loss at a sign change, units */
+    const float ox = uvm2_runs_off_x, oy = uvm2_runs_off_y;   /* what DAC 0 really gives, codes */
+
+    int seg = 1;
+#define RUNS_AT(sv, ox, oy) do { float s_ = (sv) > total ? total : (sv);                        \
+        if (s_ < cum[seg - 1]) seg = 1;                                                       \
+        while (seg < n - 1 && cum[seg] < s_) seg++;                                           \
+        const float l_ = cum[seg] - cum[seg - 1], f_ = l_ > 1e-6f ? (s_ - cum[seg - 1]) / l_ : 1.f; \
+        (ox) = px[seg - 1] + (px[seg] - px[seg - 1]) * f_;                                    \
+        (oy) = py[seg - 1] + (py[seg] - py[seg - 1]) * f_; } while (0)
+
+    float ax = px[0], ay = py[0];                  /* where the beam is (units) */
+    float tx, ty;
+    /* a new Y: the secant to 1 + look steps ahead, so it holds a while (model: a circle of 50
+     * held 0.5 units writes Y on ~40% of its pieces, the error under a unit) */
+    const float gup = 1.f + uvm2_runs_yup * 0.01f, gdn = 1.f + uvm2_runs_ydn * 0.01f;
+#define RUNS_Y(s0, T, out) do { float qx_, qy_; RUNS_AT((s0) + step * (1.f + look), qx_, qy_); \
+        float v_ = (qy_ - ay) * ky / ((T) + look * Px) - oy;                                   \
+        (out) = curve_clip(v_ * (v_ + oy > 0.f ? gup : gdn)); } while (0)
+    /* what a Y code really gives, the gain above taken back out: the model's own bookkeeping */
+#define RUNS_YEFF(code) ((float)(int8_t)(code) / ((float)(int8_t)(code) + oy > 0.f ? gup : gdn))
+    uint8_t yc;
+    RUNS_Y(0.f, Px, yc);
+
+    /* THE STEEP STRETCHES (uvm2_runs_yonce): [st_a, st_b) in running length, segments sa..sb-1,
+     * and the one Y code each is drawn with */
+#define RUNS_ST_MAX 8
+    float st_a[RUNS_ST_MAX], st_b[RUNS_ST_MAX];
+    int st_sa[RUNS_ST_MAX], st_sb[RUNS_ST_MAX];
+    uint8_t st_code[RUNS_ST_MAX];
+    int nst = 0;
+    if (uvm2_runs_yonce > 0.f) {
+        const float R = uvm2_runs_yonce;
+        int i = 1;
+        while (i < n && nst < RUNS_ST_MAX) {
+            const float dy = py[i] - py[i - 1], dx = px[i] - px[i - 1];
+            if (__builtin_fabsf(dy) < 1e-4f || __builtin_fabsf(dx) > R * __builtin_fabsf(dy)) { i++; continue; }
+            const int sgn = dy > 0.f;
+            int j = i;
+            float maxr = 0.f;
+            while (j < n) {
+                const float ey = py[j] - py[j - 1], ex = px[j] - px[j - 1];
+                if (__builtin_fabsf(ey) < 1e-4f || (ey > 0.f) != sgn || __builtin_fabsf(ex) > R * __builtin_fabsf(ey)) break;
+                const float r = __builtin_fabsf(ex) / __builtin_fabsf(ey);
+                if (r > maxr) maxr = r;
+                j++;
+            }
+            /* segments i..j-1; worth it only over a few pieces */
+            const float len_ = cum[j - 1] - cum[i - 1], dyt = py[j - 1] - py[i - 1];
+            if (len_ >= 3.f * step) {
+                /* the speed the run would have had (same time), slowed if X could not follow */
+                float v = dyt * ky / (len_ / step * Px);
+                const float vmax = 110.f / (maxr > 1e-3f ? maxr : 1e-3f);
+                if (__builtin_fabsf(v) > vmax) v = v > 0.f ? vmax : -vmax;
+                v -= oy;
+                st_code[nst] = curve_clip(v * (v + oy > 0.f ? gup : gdn));
+                st_a[nst] = cum[i - 1], st_b[nst] = cum[j - 1], st_sa[nst] = i, st_sb[nst] = j;
+                nst++;
+            }
+            i = j;
+        }
+    }
+    int kst = 0;
+
+    extend_stroke_t1ch();
+    curve_beam(0, UVM2_CURVE_BLANK);
+    uvm2_draw_penup();
+    uvm2_draw_move_abs_q4(curve_round(xi[0] * 16.f), curve_round(yi[0] * 16.f));
+    uvm2_emit_raw(UVM2_VIA_PORTA, yc, 0);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, uvm2_curve_settle ? uvm2_curve_settle : 2u);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);
+
+    float sdone = 0.f;
+    int pieces = 0, prev_neg = 0, ywrites = 0;
+    int32_t last_t1 = 2;
+    while (sdone < total - 1e-3f && pieces < 2000) {
+        const float rem = total - sdone;
+        const float frac = rem < step ? rem / step : 1.f;
+        float T = Px * frac, s_end = sdone + step * frac;
+        int ywrite;
+        uint8_t ycn = yc;
+        float xwin = 0.f, xtime = T, want;
+        while (kst < nst && sdone >= st_b[kst] - 1e-3f) kst++;
+        if (kst < nst && sdone >= st_a[kst] - 1e-3f) {
+            /* IN A STEEP STRETCH: Y is the stretch's one code (written once, on entry); the
+             * piece's end is where the curve reaches the height the beam will have */
+            ywrite = yc != st_code[kst];
+            ycn = st_code[kst];
+            T = ywrite ? Py : Px;
+            const float dyp = ywrite ? ((RUNS_YEFF(yc) + oy) * w + (RUNS_YEFF(ycn) + oy) * (T - w)) / ky
+                                     : (RUNS_YEFF(yc) + oy) * T / ky;
+            const float yend = py[st_sb[kst] - 1];
+            float yt = ay + dyp;
+            if ((dyp > 0.f && yt >= yend) || (dyp < 0.f && yt <= yend) || __builtin_fabsf(dyp) < 1e-4f) {
+                /* the stretch ends inside this piece: shorten it to land on the end */
+                if (!ywrite && __builtin_fabsf(dyp) > 1e-4f) {
+                    float f = (yend - ay) / dyp;
+                    if (f < 0.05f) f = 0.05f;
+                    T *= f;
+                }
+                yt = yend;
+                s_end = st_b[kst];
+                tx = px[st_sb[kst] - 1], ty = yend;
+            } else {
+                /* the curve's point at height yt, inside the stretch (Y monotonic there) */
+                int g = st_sa[kst];
+                while (g < st_sb[kst] - 1 && ((dyp > 0.f) ? py[g] < yt : py[g] > yt)) g++;
+                const float d_ = py[g] - py[g - 1], f_ = __builtin_fabsf(d_) > 1e-6f ? (yt - py[g - 1]) / d_ : 1.f;
+                tx = px[g - 1] + (px[g] - px[g - 1]) * f_, ty = yt;
+                s_end = cum[g - 1] + (cum[g] - cum[g - 1]) * f_;
+            }
+            if (s_end <= sdone) s_end = sdone + 1e-3f;
+            if (ywrite) {
+                const float yv = (float)(int8_t)ycn;
+                xwin = (yv + ox) * (w + uvm2_runs_win + (yv < 0.f ? uvm2_runs_wneg : 0.f));
+                xtime = T - w;
+            } else xtime = T;
+            want = ((tx - ax) * kx - xwin) / xtime - ox;
+        } else {
+        RUNS_AT(s_end, tx, ty);
+        /* does the held Y still land within uvm2_curve_ytol units? */
+        ywrite = __builtin_fabsf(ay + (RUNS_YEFF(yc) + oy) * T / ky - ty) > uvm2_curve_ytol;
+        xtime = T;
+        if (ywrite) {
+            /* a Y piece: longer; it advances less if X could not keep up with its window */
+            static const float K[5] = { 1.f, 0.75f, 0.5f, 0.35f, 0.25f };
+            for (int i = 0; i < 5; i++) {
+                const float adv = step * K[i] < rem ? step * K[i] : rem;
+                T = Py, s_end = sdone + adv;
+                RUNS_AT(s_end, tx, ty);
+                RUNS_Y(sdone, T, ycn);
+                const float yv = (float)(int8_t)ycn;   /* the window's code; X sees it + its own 0 */
+                xwin = (yv + ox) * (w + uvm2_runs_win + (yv < 0.f ? uvm2_runs_wneg : 0.f));
+                xtime = T - w;
+                want = ((tx - ax) * kx - xwin) / xtime - ox;
+                if (want <= 110.f && want >= -110.f) break;
+            }
+        } else {
+            want = (tx - ax) * kx / xtime - ox;
+        }
+        }
+        const int last = s_end >= total - 1e-3f;
+        /* the sign bit once (see uvm2_draw_xonly), and its loss given back */
+        int c = (int)curve_round(want);
+        if (prev_neg && c >= 0 && want < 1.f) c = -1;
+        else if (!prev_neg && c < 0 && want > -1.f) c = 0;
+        /* the sign bit's pulse (uvm2_runs_cross), booked: from the X before to this piece's new
+         * Y, and from that Y to the new X -- or, with no Y write, from X to X */
+        int crossings;
+        if (ywrite) crossings = (prev_neg && (int8_t)ycn >= 0) + ((int8_t)ycn < 0 && c >= 0);
+        else crossings = prev_neg && c >= 0;
+        const uint8_t xc = curve_clip((float)c);
+        /* where that leaves the beam: X from its code (and the window), Y from the old code up
+         * to the sampling (~w in) and the new one after */
+        float gotx = (((float)(int8_t)xc + ox) * xtime + xwin) / kx;
+        gotx -= (float)crossings * lcu;
+        const float goty = ywrite
+            ? ((RUNS_YEFF(yc) + oy) * w + (RUNS_YEFF(ycn) + oy) * (T - w)) / ky
+            : (RUNS_YEFF(yc) + oy) * T / ky;
+        ax += gotx, ay += goty;
+        sdone = s_end;
+        prev_neg = (int8_t)xc < 0;
+        if (last) {
+            last_t1 = (int32_t)(T + 0.5f) + uvm2_curve_tail;
+            if (last_t1 < 2) last_t1 = 2;
+            if (last_t1 > 255) last_t1 = 255;
+        }
+        const uint32_t t1 = last ? (uint32_t)last_t1 : 255u;
+        if (ywrite) {
+            uvm2_emit_raw(UVM2_VIA_PORTA, ycn, uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, CURVE_MUX + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, CURVE_MUXOFF + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_PORTA, xc, uvm2_curve_wgap);
+            yc = ycn;
+            ywrites++;
+        } else {
+            uvm2_emit_raw(UVM2_VIA_PORTA, xc, 0);
+        }
+        uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
+        if (pieces == 0) {
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, 1);
+            curve_beam(1, wait > 3u ? wait - 3u : 0u);
+        } else {
+            uvm2_emit_raw(UVM2_VIA_T1CH, t1 >> 8, wait);
+        }
+        pieces++;
+        if (last) break;
+    }
+#undef RUNS_Y
+#undef RUNS_YEFF
+#undef RUNS_ST_MAX
+#undef RUNS_AT
+    {
+        int32_t end = last_t1 - (int32_t)(wait + 1u) + uvm2_curve_off;
+        uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, (uint32_t)(end < 2 ? 2 : end > 255 ? 255 : end));
+    }
+    s_portb = 0x81u;
+    curve_beam(0, UVM2_CURVE_BLANK);
+    vx_t1cl_forget();
+    uvm2_draw_invalidate();
+    if (uvm2_curve_keep) {
+        /* UNDER TEST (uvm2_curve_keep): no re-zero after the curve; the pen is taken to be at
+         * its last point, so a curve that starts there goes on without a jump */
+        int xq = curve_round(xi[n - 1] * 16.f), yq = curve_round(yi[n - 1] * 16.f);
+        ROTATE(xq, yq);
+#if UVM2_Q_BITS > 0
+        int px_ = xq, py_ = yq;
+#else
+        int px_ = (xq + (xq < 0 ? -8 : 8)) / 16, py_ = (yq + (yq < 0 ? -8 : 8)) / 16;
+#endif
+        if (s_stage_on) px_ = stage_mul(px_, s_stage_wq) + s_stage_x, py_ = stage_mul(py_, s_stage_hq) + s_stage_y;
+        s_pos_x = px_, s_pos_y = py_;
+        uvm2_curve_ywrites_last = ywrites;
+        return pieces;
+    }
+    uvm2_draw_reset();
+    curve_beam(0, 0);
+    s_rezero_owed = 1;
+    uvm2_curve_ywrites_last = ywrites;
+    return pieces;
+}
+
+/* THE DAC, ONE CODE AT A TIME: a jump to (x0, y0), Y's code into the sample-and-hold, then ONE
+ * ramp of t1 cycles with X's code on the DAC, lit. What a scope sees move is what that code
+ * gives -- the curves' models take the DAC as linear, and small codes looked to give more than
+ * that (tramos: the octants where one axis is slow overshoot along it, 2026-12-17). A test's
+ * tool, not a drawing primitive. */
+void uvm2_draw_dac_probe(float x0, float y0, int xcode, int ycode, int t1)
+{
+    if (t1 < 2) t1 = 2;
+    if (t1 > 255) t1 = 255;
+    extend_stroke_t1ch();
+    curve_beam(0, UVM2_CURVE_BLANK);
+    uvm2_draw_penup();
+    uvm2_draw_move_abs_q4(curve_round(x0 * 16.f), curve_round(y0 * 16.f));
+    uvm2_emit_raw(UVM2_VIA_PORTA, curve_clip((float)ycode), 0);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, uvm2_curve_settle ? uvm2_curve_settle : 2u);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);
+    uvm2_emit_raw(UVM2_VIA_PORTA, curve_clip((float)xcode), 0);
+    uvm2_emit_raw(UVM2_VIA_T1CL, (uint32_t)t1 & 0xFFu, 0);
+    uvm2_emit_raw(UVM2_VIA_T1CH, 0, 1);
+    curve_beam(1, (uint32_t)t1);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 20);
+    s_portb = 0x81u;
+    curve_beam(0, UVM2_CURVE_BLANK);
+    vx_t1cl_forget();
+    uvm2_draw_invalidate();
+    uvm2_draw_reset();
+    curve_beam(0, 0);
+    s_rezero_owed = 1;
+}
+
+/* WHAT ONE Y WRITE COSTS X, ALONE: a jump to (x0, y0), Y's code into the hold, then ONE ramp of
+ * `pieces` pieces of `piece_t` cycles each with X's code on the DAC -- written piece by piece
+ * the way curve_draw_runs does, T1 restarted each time -- and in `nwrites` of them (spread
+ * evenly) the SAME Y code written again in the middle of the ramp, by the same sequence runs
+ * uses. The hold does not change, so the difference in X against nwrites = 0 is what the
+ * writes cost: the window (Y's code on the DAC) and the sign bit's pulse when X's code is
+ * negative and Y's is not (tramos, 2026-12-17). A test's tool, not a drawing primitive. */
+void uvm2_draw_ywrite_probe(float x0, float y0, int xcode, int ycode, int pieces, int piece_t, int nwrites)
+{
+    if (pieces < 1) pieces = 1;
+    if (pieces > 64) pieces = 64;
+    if (piece_t < 8) piece_t = 8;
+    if (piece_t > 200) piece_t = 200;
+    if (nwrites < 0) nwrites = 0;
+    if (nwrites > pieces) nwrites = pieces;
+    const uint8_t xc = curve_clip((float)xcode), yc = curve_clip((float)ycode);
+    extend_stroke_t1ch();
+    curve_beam(0, UVM2_CURVE_BLANK);
+    uvm2_draw_penup();
+    uvm2_draw_move_abs_q4(curve_round(x0 * 16.f), curve_round(y0 * 16.f));
+    uvm2_emit_raw(UVM2_VIA_PORTA, yc, 0);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, uvm2_curve_settle ? uvm2_curve_settle : 2u);
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 0);
+    int done = 0;
+    for (int k = 0; k < pieces; k++) {
+        const int last = k == pieces - 1;
+        /* piece k writes Y if the count of writes due by its end moved past the count so far */
+        const int due = ((k + 1) * nwrites) / pieces;
+        if (k > 0 && due > done) {
+            uvm2_emit_raw(UVM2_VIA_PORTA, yc, uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_PORTB, 0x80u, CURVE_MUX + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, CURVE_MUXOFF + uvm2_curve_wgap);
+            uvm2_emit_raw(UVM2_VIA_PORTA, xc, uvm2_curve_wgap);
+            done++;
+        } else {
+            uvm2_emit_raw(UVM2_VIA_PORTA, xc, 0);
+        }
+        const uint32_t t1 = last ? (uint32_t)piece_t : 255u;
+        uvm2_emit_raw(UVM2_VIA_T1CL, t1 & 0xFFu, 0);
+        if (k == 0) {
+            uvm2_emit_raw(UVM2_VIA_T1CH, 0, 1);
+            curve_beam(1, (uint32_t)piece_t - 3u);
+        } else {
+            uvm2_emit_raw(UVM2_VIA_T1CH, 0, last ? (uint32_t)piece_t : (uint32_t)piece_t);
+        }
+    }
+    uvm2_emit_raw(UVM2_VIA_PORTB, 0x81u, 20);
+    s_portb = 0x81u;
+    curve_beam(0, UVM2_CURVE_BLANK);
+    vx_t1cl_forget();
+    uvm2_draw_invalidate();
+    uvm2_draw_reset();
+    curve_beam(0, 0);
+    s_rezero_owed = 1;
 }
 
 /* ONE SMOOTH PATH OF A VPy .vec IMAGE, drawn as one curve: intensity, y0, x0, flags (bit 0
