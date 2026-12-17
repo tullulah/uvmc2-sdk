@@ -122,6 +122,7 @@ int main(int argc, char **argv)
     if (getenv("OX"))   uvm2_runs_off_x = atof(getenv("OX"));
     if (getenv("OY"))   uvm2_runs_off_y = atof(getenv("OY"));
     if (getenv("AUTODIR")) uvm2_curve_autodir = atoi(getenv("AUTODIR"));
+    if (getenv("SMOOTH")) uvm2_bent_smooth = atoi(getenv("SMOOTH"));
     uvm2_draw_init();
     if (getenv("SCALE")) DRAW_SCALE = (uint32_t)atoi(getenv("SCALE")); else DRAW_SCALE = 152;
     uvm2_frame_begin();

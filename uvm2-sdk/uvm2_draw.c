@@ -4970,6 +4970,8 @@ volatile int uvm2_bent_off_y = 95;
  * write as the PiTrex does, two cycles a command (cost max(1 + gap, 2)): a test of whether the
  * write timing is what moves Y's offset between the two cartridges (95 vs -15, same console). */
 volatile uint32_t uvm2_bent_min_gap;
+/* times a segment ran into the piece guard and was finished with one straight piece (a test) */
+volatile uint32_t uvm2_bent_guard_hits;
 static uint32_t bent_gap(uint32_t gap)
 {
     return gap < uvm2_bent_min_gap ? uvm2_bent_min_gap : gap;
@@ -4981,10 +4983,63 @@ static uint32_t bent_write_cycles(uint32_t gap)
 }
 #define bent_emit(reg, val, gap) uvm2_emit_raw((reg), (val), bent_gap(gap))
 
+/* uvm2_bent_smooth: the points are taken as samples of a smooth path, not as a polyline --
+ * a Catmull-Rom curve through them, resampled every BENT_SMOOTH_STEP units (closed paths wrap).
+ * Why: ENCAJE's wave is sampled every 4 units, its trough a vertex that turns 28 degrees, and
+ * bent follows a polyline exactly (by height, Y at one pace to the vertex and back) -- the
+ * console showed the crest and the trough as corners (2026-12-17). Smoothed, an extreme becomes
+ * a flat stretch with Y nearly still, as a circle's top is. On the console (ENCAJE, UVMC2,
+ * 2026-12-17) the wave's crest and trough came out round and the stadium and the rounded
+ * rectangle as before -- once the tangents were weighted by length and a rounding could no
+ * longer lock X negative (posahead, below). 0 = the points as a polyline. */
+volatile int uvm2_bent_smooth = 1;
+#define BENT_SMOOTH_STEP 1.5f
+static int bent_smooth(const float *x, const float *y, int n, float *ox, float *oy, int max)
+{
+    const int closed = n > 3 && __builtin_fabsf(x[0] - x[n - 1]) + __builtin_fabsf(y[0] - y[n - 1]) < 1e-3f;
+    float len = 0.f;
+    for (int i = 0; i + 1 < n; i++)
+        len += __builtin_sqrtf((x[i + 1] - x[i]) * (x[i + 1] - x[i]) + (y[i + 1] - y[i]) * (y[i + 1] - y[i]));
+    float step = BENT_SMOOTH_STEP;
+    if (len / step > (float)(max - n - 1)) step = len / (float)(max - n - 1);
+    int m = 0;
+    for (int i = 0; i + 1 < n; i++) {
+        /* neighbours: wrapped for a closed path (its last point is its first), else the ends repeated */
+        const int i0 = i > 0 ? i - 1 : (closed ? n - 2 : 0);
+        const int i3 = i + 2 < n ? i + 2 : (closed ? 1 : n - 1);
+        const float x0 = x[i0], y0 = y[i0], x1 = x[i], y1 = y[i], x2 = x[i + 1], y2 = y[i + 1], x3 = x[i3], y3 = y[i3];
+        /* tangents weighted by the lengths on each side (a Hermite curve): with the plain
+         * Catmull-Rom one, a long straight side next to short ones (the stadium's 46-unit sides
+         * against its 4-unit arcs) took a tangent as long as the side and bulged -- the stadium
+         * stopped closing and the rectangle's corners came out square on the console */
+        const float l = __builtin_sqrtf((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+        const float l0 = __builtin_sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+        const float l3 = __builtin_sqrtf((x3 - x2) * (x3 - x2) + (y3 - y2) * (y3 - y2));
+        const float w1 = l0 + l > 1e-6f ? l / (l0 + l) : 0.f, w2 = l + l3 > 1e-6f ? l / (l + l3) : 0.f;
+        const float mx1 = (x2 - x0) * w1, my1 = (y2 - y0) * w1, mx2 = (x3 - x1) * w2, my2 = (y3 - y1) * w2;
+        int k = (int)(l / step + 0.999f);
+        if (k < 1) k = 1;
+        for (int j = 0; j < k && m < max - 1; j++) {
+            const float t = (float)j / (float)k, t2 = t * t, t3 = t2 * t;
+            const float h00 = 2.f * t3 - 3.f * t2 + 1.f, h10 = t3 - 2.f * t2 + t, h01 = -2.f * t3 + 3.f * t2, h11 = t3 - t2;
+            ox[m] = h00 * x1 + h10 * mx1 + h01 * x2 + h11 * mx2;
+            oy[m] = h00 * y1 + h10 * my1 + h01 * y2 + h11 * my2;
+            m++;
+        }
+    }
+    ox[m] = x[n - 1], oy[m] = y[n - 1], m++;
+    return m;
+}
+
 int uvm2_draw_bent(const float *xi, const float *yi, int n)
 {
     if (n < 2) return 0;
     if (n > BENT_MAX) n = BENT_MAX;
+    static float sx[BENT_MAX], sy[BENT_MAX];
+    if (uvm2_bent_smooth && n > 2) {
+        n = bent_smooth(xi, yi, n, sx, sy, BENT_MAX);
+        xi = sx, yi = sy;
+    }
     /* static: ~4 KB, and a game's stack is 2 KB (StackSize 0x800) -- on the stack this ran over
      * it and the UVMC2 froze before the first frame (2026-12-17). Drawing is one core's job. */
     static float px[BENT_MAX], py[BENT_MAX], cum[BENT_MAX];
@@ -5070,6 +5125,22 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
             }
             const float vmax = BENT_XMAX / (maxr > 1e-3f ? maxr : 1e-3f);
             if (__builtin_fabsf(vy) > vmax) vy = vy > 0.f ? vmax : -vmax;
+            /* and a PIECE spans |vy| P / ky units of Y: X must cover the widest X the path takes
+             * within any such span, not only between two points. With points 1.5 units apart
+             * (uvm2_bent_smooth) a corner's last piece took ~8 units of X in one of Y -- X capped
+             * at BENT_XMAX, lagged, and the rounded rectangle's corner came out square (2026-12-17) */
+            for (int it = 0; it < 4; it++) {
+                const float h = __builtin_fabsf(vy) * P / ky;
+                float dxm = 0.f;
+                for (int k = a; k < b; k++)
+                    for (int j = k + 1; j <= b && __builtin_fabsf(py[j] - py[k]) <= h + 1e-4f; j++) {
+                        const float d = __builtin_fabsf(px[j] - px[k]);
+                        if (d > dxm) dxm = d;
+                    }
+                const float need = dxm * kx / P;
+                if (need <= BENT_XMAX) break;
+                vy *= BENT_XMAX / need;
+            }
         }
         uint8_t yc = curve_clip(vy - oy);
         if (steep[g]) {
@@ -5155,13 +5226,35 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
             ay += (vyr_prev * t_old + vyr * (w - t_old)) / ky;
         }
 
+        /* posahead[k]: the path from point k to the segment's end still goes right somewhere.
+         * Then X may not go negative here, whatever a rounding asks: RULE 2 would lock it there
+         * and the rest of the segment could not turn right. With the points smoothed
+         * (uvm2_bent_smooth) a straight side bowed a hair outwards, the segment after its
+         * outermost point began with X ~0, rounded to -1 and stayed -1 down the side and
+         * through the corner: the rounded rectangle's corner came out square (the console's
+         * list, read back over USB, 2026-12-17). */
+        static uint8_t posahead[BENT_MAX];
+        posahead[b] = 0;
+        for (int q = b - 1; q >= a; q--) posahead[q] = (uint8_t)(posahead[q + 1] || px[q + 1] - px[q] > 1e-3f);
         float carry = 0.f;
         float s_at = cum[a];
         int k = a;                                   /* the path's segment being followed */
+        /* the guard: twice the pieces this segment needs, and some. It was 4 np + 64 (np from the
+         * segment's LENGTH): a by-height segment that goes nearly flat somewhere runs Y slowly
+         * and needs many more pieces than its length says -- the guard cut it short and drew its
+         * rest as ONE straight piece. ABISAL's tentacles flickered straight now and then; the
+         * counter below read 6 cuts in ~45 s of play (UVMC2, 2026-12-17). */
+        int need = np;
+        if (steep[g] && __builtin_fabsf(vyr) > 1e-3f) {
+            const float q = __builtin_fabsf(py[b] - py[a]) * ky / (__builtin_fabsf(vyr) * P);
+            need = q > 4000.f ? 4000 : (int)q + 1;
+        }
+        const int guard_max = 2 * need + 64;
         for (int guard = 0;; guard++) {
             /* where this piece should end */
             float tx, ty, T = P;
-            int last = guard >= 4 * np + 64;         /* never hang a frame on a model gone wrong */
+            int last = guard >= guard_max;           /* never hang a frame on a model gone wrong */
+            if (last && guard == guard_max) uvm2_bent_guard_hits++;
             if (last) {
                 tx = px[b], ty = py[b];
             } else if (steep[g]) {
@@ -5194,6 +5287,7 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
             const float Tm = last && !run_out ? T + BENT_RAMP_TAIL : T;   /* what the piece moves */
             float want = (tx - ax) * kx / Tm - ox + carry;
             int c = curve_round(want);
+            if (!xneg_now && posahead[k] && c < 0) c = 0;   /* the path turns right again: stay >= 0 */
             if (xneg_now && c > -1) c = -1;          /* RULE 2: once negative, negative */
             if (xpos_all && c < 0) c = 0;            /* and a + segment that joins running stays + */
             if (c < 0) xneg_now = 1;

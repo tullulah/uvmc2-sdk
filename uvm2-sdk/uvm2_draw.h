@@ -211,6 +211,7 @@ int  uvm2_draw_curve(const float *x, const float *y, int n);
 int  uvm2_draw_xonly(const float *x, const float *y, int n);
 int  uvm2_draw_bent(const float *x, const float *y, int n);   /* curves by the strokes' rules */
 extern volatile int uvm2_bent_off_y;   /* Y's DAC offset for uvm2_draw_bent, hundredths of a code */
+extern volatile int uvm2_bent_smooth;   /* 1: the points as samples of a smooth path (Catmull-Rom), not a polyline */
 extern volatile uint32_t uvm2_bent_min_gap;   /* least gap per write in uvm2_draw_bent (1 = the PiTrex's 2 cycles) */
 extern volatile uint32_t uvm2_xonly_wait;
 extern volatile float uvm2_xonly_len, uvm2_xonly_cross;
