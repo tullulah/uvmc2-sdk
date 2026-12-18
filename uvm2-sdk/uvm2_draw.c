@@ -68,6 +68,12 @@
 #  if UVM2_NBUF < 2 || UVM2_NBUF > 3
 #    error "UVM2_NBUF: 2 or 3 with UVM2_DUAL_CORE"
 #  endif
+#elif defined(UVM2_PITREX) && !defined(UVM2_HOST)
+/* One core that draws the lists itself (the PiTrex on the first Zero): two, so that the last
+ * list is whole while the next is built and can be drawn again (uvm2_redraw_poll). */
+#  define ONE_CORE_DRAWS 1
+#  undef UVM2_NBUF
+#  define UVM2_NBUF 2u
 #else
 #  undef UVM2_NBUF
 #  define UVM2_NBUF 1u
@@ -3499,14 +3505,89 @@ volatile uint8_t uvm2_filler_clamp = 1;
 /* What the filler pads to, in list cycles, measured by core 1 (uvm2_core1.c,
  * filler_cap_measure). 0 = not measured (single core, or a new refresh): the period. */
 volatile uint32_t uvm2_filler_cap;
+
+/* ONE CORE THAT DRAWS THE LIST ITSELF (the PiTrex on the first Zero). The program's time and the
+ * list's add up, so a list padded to the whole period never fits: Bedlam in the Vectrex emulator,
+ * 79 strokes, was padded to 29991 cycles with 6 ms of emulation before it, and went at 36 pictures
+ * a second (2026-12-18). What is left of the period is known when the list closes: that is what
+ * it is padded to.
+ *
+ * AND A PROGRAM SLOWER THAN THE TUBE NEEDS (a pace set clearly under UVM2_REDRAW_HZ) has its last
+ * list drawn again in between, which is what core 1 does on the other boards (UVM2_REPLAY_LAST).
+ * EVENLY: two drawings in a row and then the program's 14 ms in the dark still flickered at the
+ * program's rate. So the period is cut in equal parts and each drawing starts with one: in the
+ * middle of the program's work if it calls uvm2_redraw_poll, and if not, when it gets here. */
+#ifdef ONE_CORE_DRAWS
+#define UVM2_REDRAW_HZ 50u
+static uint32_t s_end_us;                 /* when the last picture ended; redrawing, when it began */
+static uint32_t s_pass_us, s_pass_cycles; /* the last pass: how fast the lists really go out */
+static uint32_t s_parts = 1u;             /* drawings in a period */
+static uint32_t s_part;                   /* those done in this one */
+static uint32_t s_last_buf;               /* the list drawn last (s_last_len commands) */
+static uint32_t s_list_us;                /* how long the last list took, whatever its length */
+static uint32_t s_drawn;                  /* cycles of the list being closed, before any padding */
+static uint32_t s_redraw_us;              /* spent redrawing since the last picture */
+static uint32_t s_work_us;                /* the program's own time, the last period */
+static uint32_t s_work_from;              /* when the program got the core back */
+static uint32_t period_us(void) { return (uvm2_pacer_cycles * 2u) / 3u; }
+
+static uint32_t draw_list(uint32_t buf, uint32_t n)
+{
+    const uint32_t t0 = uvm2_now_us();
+    uvm2_color_exec = colors_of(buf);
+    const uint32_t cycles = uvm2_exec(s_cmds[buf], n);
+    s_list_us = uvm2_now_us() - t0;
+    /* a list too short says nothing of the speed (uvm2_core1.c, filler_cap_measure) */
+    if (cycles >= UVM2_BUS_HZ / UVM2_REDRAW_HZ / 4u) { s_pass_us = s_list_us; s_pass_cycles = cycles; }
+    return cycles;
+}
+/* The last list again, if its time has come. Nothing is drawn that would make the program late. */
+void uvm2_redraw_poll(void)
+{
+    if (s_part >= s_parts) return;
+    const uint32_t t0 = uvm2_now_us();
+    if (t0 - s_end_us < period_us() / s_parts * s_part) return;
+    (void)draw_list(s_last_buf, s_last_len);
+    s_part++;
+    s_redraw_us += uvm2_now_us() - t0;
+    uvm2_stats.replays++;
+}
+/* How many parts the next period has: as many as the refresh asks for and there is time for. The
+ * list is taken WITHOUT its padding: padded, it filled the period and never fitted twice. A tenth
+ * over is let through: the program a little slower is seen less than the tube at 30 Hz. */
+#define UVM2_REDRAW_SLACK 10u
+static void plan_redraws(void)
+{
+    const uint32_t list_us = s_pass_us ? (uint32_t)((uint64_t)s_drawn * s_pass_us / s_pass_cycles) : s_drawn * 2u / 3u;
+    const uint32_t pacer = uvm2_pacer_cycles, refresh = UVM2_BUS_HZ / UVM2_REDRAW_HZ;
+    s_parts = 1u; s_part = 1u;
+    if (pacer < refresh + refresh / 5u || uvm2_stats.samples) return;   /* (recorded sound: never twice) */
+    s_parts = (pacer + refresh - 1u) / refresh;
+    while (s_parts > 1u && list_us * s_parts + s_work_us > period_us() + period_us() / UVM2_REDRAW_SLACK) s_parts--;
+}
+/* list cycles that the list about to be closed may be padded to */
+static uint32_t one_core_room(void)
+{
+    if (s_parts > 1u) return 0u;                                   /* the clock keeps the pace */
+    const int32_t left_us = (int32_t)(s_end_us + period_us() - uvm2_now_us());
+    if (left_us <= 0) return 0u;                                   /* late: nothing to fill */
+    if (!s_pass_us || (uint32_t)left_us > period_us()) return uvm2_pacer_cycles;   /* not measured yet */
+    return (uint32_t)((uint64_t)(uint32_t)left_us * s_pass_cycles / s_pass_us);
+}
+#else
+void uvm2_redraw_poll(void) { }           /* core 1 does it, or nobody needs it */
+#endif
 static void frame_filler(void)
 {
     /* TO WHAT FITS, NOT TO THE NOMINAL PERIOD: core 1 measures it (uvm2_core1.c,
      * filler_cap_measure, which has the numbers). Single core, or before the first
      * measurement, it is 0 and the period rules as before. */
     const uint32_t cap = uvm2_filler_cap;
-    const uint32_t target = cap && cap < uvm2_pacer_cycles ? cap : uvm2_pacer_cycles;
+    uint32_t target = cap && cap < uvm2_pacer_cycles ? cap : uvm2_pacer_cycles;
     if (target == 0u) return;                   /* no fixed pace, no leftover */
+#ifdef ONE_CORE_DRAWS
+    { const uint32_t room = one_core_room(); if (room < target) target = room; }
+#endif
     /* what the commands below cost (236 and 50 where a command with no gap costs one cycle) */
     const uint32_t HDR = cmd_cycles(3) + cmd_cycles(6) + cmd_cycles(3) + cmd_cycles(6)
                        + cmd_cycles(0) + cmd_cycles(212);
@@ -3652,6 +3733,9 @@ void uvm2_frame_end(void)
     s_stage_owed = 1;
 
     /* AND THE FRAME'S LEFTOVER IS SPENT with commands, not in silence. */
+#ifdef ONE_CORE_DRAWS
+    s_drawn = s_cycles;
+#endif
     if (FRAME_FILLER) frame_filler();
 
     /* THE AUDIO CLOCK CLOSES WITH THE LIST, and here — before the dual-core fork —
@@ -3835,7 +3919,32 @@ void uvm2_frame_end(void)
     }
 #else
     uvm2_color_exec = colors_of(s_buf);
+#ifdef ONE_CORE_DRAWS
+    {
+        const uint32_t now = uvm2_now_us();
+        s_work_us = now - s_work_from - s_redraw_us;
+        s_redraw_us = 0;
+        if (s_parts > 1u) {
+            /* the drawings still owed to this period, then the start of the next */
+            while ((int32_t)(s_end_us + period_us() - uvm2_now_us()) > (int32_t)(s_part < s_parts ? s_list_us : 0u)) uvm2_redraw_poll();
+            while ((int32_t)(s_end_us + period_us() - uvm2_now_us()) > 0) { }
+        }
+        const int redrawing = s_parts > 1u;
+        const uint32_t start = uvm2_now_us();
+        cycles = draw_list(s_buf, s_count);
+        s_last_buf = s_buf;
+        s_last_len = s_count;
+        s_buf ^= 1u;
+        plan_redraws();
+        if (redrawing) {                  /* started on time: the beat is kept; late: from now */
+            const uint32_t due = s_end_us + period_us();
+            if (start - due < period_us() / UVM2_REDRAW_SLACK) s_end_us = due;
+            else { s_end_us = start; uvm2_stats.overrun++; }
+        } else if (s_parts > 1u) s_end_us = start;
+    }
+#else
     cycles = uvm2_exec(s_cmds[s_buf], s_count);
+#endif
 #endif
 #if defined(UVM2_PIO_STREAM) && !defined(UVM2_HOST)
     vbus_list_end();
@@ -3910,8 +4019,14 @@ void uvm2_frame_end(void)
      * whatever is left is waited out with TIMER0, and if we have already overshot it is a real
      * overrun and it re-locks from now. */
     {
+#ifndef ONE_CORE_DRAWS
         static uint32_t s_end_us;
+#endif
         const uint32_t now = uvm2_now_us();   /* the board's microseconds: uvm2_bus.h */
+#ifdef ONE_CORE_DRAWS
+        if (s_parts > 1u) s_frame_cycles = uvm2_pacer_cycles;      /* kept above */
+        else
+#endif
         if (uvm2_pacer_cycles == 0) {
             s_frame_cycles = cycles;
             s_end_us = now;
@@ -3935,6 +4050,9 @@ void uvm2_frame_end(void)
 #endif
 #endif
 
+#ifdef ONE_CORE_DRAWS
+    s_work_from = uvm2_now_us();
+#endif
     measure_period();
 
 #ifdef UVM2_DELAY_US
@@ -3979,9 +4097,15 @@ const uint8_t *uvm2_last_list(uint32_t *n, uint32_t *which)
     *n = s_len[UVM2_SLOT(f)];
     return s_cmds[UVM2_SLOT(f)];
 #else
+#ifdef ONE_CORE_DRAWS
+    *which = s_last_buf;
+    *n = s_frames == 0u ? 0u : s_last_len;
+    return s_cmds[s_last_buf];
+#else
     *which = 0;
     *n = (s_frame_open || s_frames == 0u) ? 0u : s_last_len;
     return s_cmds[0];
+#endif
 #endif
 }
 

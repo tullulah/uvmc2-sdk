@@ -138,6 +138,10 @@ void uvm2_draw_move_abs(int x, int y);
  * question "is this shimmer a beat against the mains?" is either answered in seconds or it
  * is not answered at all. */
 extern volatile uint32_t uvm2_pacer_cycles;
+/* For a program slower than the refresh on a board of one core (the first Pi Zero): called now and
+ * then while it computes, it draws the last picture again when its time has come, so the tube is
+ * lit at even intervals. Nothing on the other boards. Not while a timed access to the bus is on. */
+void uvm2_redraw_poll(void);
 
 /* ── THE DIAGNOSTICS HUD (uvm2_hud.c) ─────────────────────────────────────────────────────
  * The figures stats.py reads over SWD, drawn on the tube over any game, two lines:
