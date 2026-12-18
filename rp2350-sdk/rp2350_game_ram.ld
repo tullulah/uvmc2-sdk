@@ -84,6 +84,15 @@ SECTIONS {
         *(.sram_fast)
         *(.sram_fast.*)
     } > GAME_SRAM
+    /* ZEROED SRAM for a game's own .bss (rp2350_start.s clears it with .bss): what a game puts
+       in section .sram_bss lands in the SRAM window instead of the PSRAM. */
+    .sram_bss (NOLOAD) : ALIGN(4) {
+        __sram_bss_start = .;
+        *(.sram_bss)
+        *(.sram_bss.*)
+        . = ALIGN(4);
+        __sram_bss_end = .;
+    } > GAME_SRAM
 
     .bss : {
         _bss_start = .;

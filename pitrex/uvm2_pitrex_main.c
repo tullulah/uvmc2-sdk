@@ -158,6 +158,8 @@ int uvm2_pitrex_report(void)
     LINE("core1            not used (single-core build)\r\n");
 #endif
     LINE("e_measured       %u   (0 = the VIA's timer 2 never ran out: nominal period used)\r\n", (unsigned)b->e_measured);
+    LINE("arm clock        %u Hz on arrival, %u Hz measured  throttled %08X  tries %u\r\n",
+         (unsigned)b->arm_hz_before, (unsigned)b->arm_hz, (unsigned)b->throttled, (unsigned)b->measure_tries);
     LINE("back_to_back     %u   CPU cycles between two writes with no wait\r\n", (unsigned)b->back_to_back);
     LINE("write_cycles     %u   bus cycles one write costs\r\n", (unsigned)b->write_cycles);
     LINE("stretched        %u   commands of the last list that asked for less than that\r\n", (unsigned)b->stretched);

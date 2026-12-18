@@ -196,6 +196,47 @@ int uvm2_sd_stream_close(void)
 static FIL     s_fil[OPEN_FILES];
 static uint8_t s_fil_used[OPEN_FILES];
 
+/* A SEEK BACKWARDS IS NOT A WALK FROM THE FILE'S START. To reach a place behind the current
+ * one FatFs follows the file's chain of clusters from its first: nothing in a 21 MB file,
+ * and most of a load's time in a 600 MB one read a piece here and a piece there (a game's whole
+ * disc, 2026-12-08: "why does it take so long to load now"). FatFs's own answer (its "fast
+ * seek") is compiled out of the baremetal tree's library, which is not ours to rebuild.
+ *
+ * So the handle is REMEMBERED every ANCHOR_STEP bytes: a FIL of a file opened to read is all
+ * there is to its place (pointer, cluster, sector, its buffer), and putting a copy back is
+ * being there again. A seek starts from the nearest copy at or before its target, never
+ * further than ANCHOR_STEP from it; the copies are made on the way, the first time a seek
+ * passes them. One file has them at a time (the first opened that is longer than a step):
+ * ANCHORS of them, ANCHORS * ANCHOR_STEP bytes of file; past that, seeks walk as before. */
+#define ANCHOR_STEP (4u * 1024u * 1024u)
+#define ANCHORS     256u
+static FIL      s_anchor[ANCHORS];
+static uint8_t  s_anchor_ok[ANCHORS];
+static int32_t  s_anchor_slot = -1;
+
+static FRESULT seek_anchored(uint32_t slot, uint32_t pos)
+{
+    FIL *fil = &s_fil[slot];
+    const uint32_t at = (uint32_t)f_tell(fil);
+    uint32_t want = pos / ANCHOR_STEP, from;
+    FRESULT r;
+    if ((int32_t)slot != s_anchor_slot || (pos >= at && pos - at < ANCHOR_STEP))
+        return f_lseek(fil, pos);                       /* (a short step forwards: FatFs goes on from here) */
+    if (want >= ANCHORS) want = ANCHORS - 1u;
+    for (from = want; from > 0u && !s_anchor_ok[from]; from--) { }
+    if (s_anchor_ok[from] && !(pos >= at && at >= from * ANCHOR_STEP))
+        *fil = s_anchor[from];                          /* (unless where it is now is nearer still) */
+    else if (!s_anchor_ok[from] && pos < at) {
+        if ((r = f_lseek(fil, 0)) != FR_OK) return r;
+    }
+    for (from = (uint32_t)f_tell(fil) / ANCHOR_STEP + 1u; from <= want; from++) {      /* the copies on the way */
+        if ((r = f_lseek(fil, from * ANCHOR_STEP)) != FR_OK) return r;
+        s_anchor[from] = *fil;
+        s_anchor_ok[from] = 1;
+    }
+    return f_lseek(fil, pos);
+}
+
 static FIL *fil_of(const uvm2_sd_file *f)
 {
     const uint32_t slot = (uint32_t)f->fil[0];
@@ -208,10 +249,25 @@ void uvm2_sd_close(uvm2_sd_file *f)
     if (fil) {
         f_close(fil);
         s_fil_used[(uint32_t)f->fil[0]] = 0;
+        if ((int32_t)f->fil[0] == s_anchor_slot) s_anchor_slot = -1;
     }
     f->magic = 0;
     f->ok = 0;
 }
+
+/* UVM2_SD_SLOW_LOG: a call that takes longer than this says so (printf, the program's log): which
+ * and where. A diagnostic, off by default (a game, 2026-12-10: a second's stall every five
+ * with hundreds of one-sector reads, and no one known to be asking for them). */
+#ifdef UVM2_SD_SLOW_LOG
+#include <stdio.h>
+#define SLOW_US 100000u
+#define SLOW_SAY(what, ...) do { const uint32_t us_ = uvm2_now_us() - t0_; if (us_ > SLOW_US) printf("sd: slow " what " %lu ms\n", __VA_ARGS__, (unsigned long)(us_ / 1000u)); } while (0)
+uint32_t uvm2_now_us(void);
+#define SLOW_T0 const uint32_t t0_ = uvm2_now_us()
+#else
+#define SLOW_SAY(what, ...) do { } while (0)
+#define SLOW_T0 do { } while (0)
+#endif
 
 int uvm2_sd_open(const char *path, uvm2_sd_file *f)
 {
@@ -221,7 +277,16 @@ int uvm2_sd_open(const char *path, uvm2_sd_file *f)
     uvm2_sd_close(f);                      /* a reopen closes the old one, as on the cartridges */
     for (slot = 0; slot < OPEN_FILES && s_fil_used[slot]; slot++) { }
     if (slot == OPEN_FILES) { uvm2_sd_error = UVM2_SD_TOO_BIG; return 0; }
-    if (f_open(&s_fil[slot], path, FA_READ) != FR_OK) { uvm2_sd_error = UVM2_SD_MISSING; return 0; }
+    {
+        SLOW_T0;
+        const FRESULT r_ = f_open(&s_fil[slot], path, FA_READ);
+        SLOW_SAY("open %s:", path);
+        if (r_ != FR_OK) { uvm2_sd_error = UVM2_SD_MISSING; return 0; }
+    }
+    if (s_anchor_slot < 0 && f_size(&s_fil[slot]) > ANCHOR_STEP) {
+        memset(s_anchor_ok, 0, sizeof s_anchor_ok);
+        s_anchor_slot = (int32_t)slot;
+    }
     s_fil_used[slot] = 1;
     f->fil[0]  = slot;
     f->cluster = 0;
@@ -238,8 +303,10 @@ uint32_t uvm2_sd_next(uvm2_sd_file *f, unsigned char *dst, uint32_t max)
 {
     FIL *fil = fil_of(f);
     UINT got = 0;
+    SLOW_T0;
     if (!fil || !f->ok) return 0;
     if (f_read(fil, dst, (UINT)max, &got) != FR_OK || got == 0) f->ok = 0;
+    SLOW_SAY("read at %lu, %lu bytes:", (unsigned long)f->pos, (unsigned long)max);
     f->pos += (uint32_t)got;
     return (uint32_t)got;
 }
@@ -247,9 +314,11 @@ uint32_t uvm2_sd_next(uvm2_sd_file *f, unsigned char *dst, uint32_t max)
 int uvm2_sd_seek(uvm2_sd_file *f, uint32_t pos)
 {
     FIL *fil = fil_of(f);
+    SLOW_T0;
     if (!fil) return 0;
     if (pos > f->len) pos = f->len;
-    if (f_lseek(fil, pos) != FR_OK) { f->ok = 0; return 0; }
+    if (seek_anchored((uint32_t)f->fil[0], pos) != FR_OK) { f->ok = 0; return 0; }
+    SLOW_SAY("seek %lu -> %lu:", (unsigned long)f->pos, (unsigned long)pos);
     f->pos = pos;
     f->ok  = 1;
     return 1;

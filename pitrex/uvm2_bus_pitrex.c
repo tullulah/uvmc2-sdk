@@ -183,15 +183,92 @@ static void measure_latch_point(void)
     if (!found) uvm2_pitrex_bus.latch_point = period / 2u;
 }
 
+/* THE ARM'S CLOCK HAS TO HOLD STILL WHILE IT IS USED AS THE RULER.
+ *
+ * Everything the executor times is in CPU cycles, converted from bus cycles with what
+ * uvm2_measure_e found. The baremetal start-up asks the firmware for 1 GHz, and the firmware
+ * gets there when it gets there: a game on a Zero 2, 2026-12-11, measured 397.6 CPU cycles per E
+ * (the ARM at ~600 MHz) and then, a moment later, two writes 1328 cycles apart — exactly two
+ * bus periods at 1 GHz. So write_cycles came out 3 instead of the board's 2, every wait was
+ * computed for the wrong clock, 120,000 writes a second slipped (2,000 on a good start) and
+ * the picture came apart. Only on some starts: it depends on where the change falls.
+ *
+ * So: ask for the clock, wait until the firmware MEASURES it there (its "get clock rate"
+ * answers what was asked, not what runs), and then measure E on both sides of the latch curve
+ * and do it all again if the two disagree.
+ *
+ * THE FIRST ZERO KEEPS ITS OWN START (RASPPI 1): nothing of this was seen there, and the pictures
+ * checked on that board were drawn with one measurement and no property calls. */
+#if RASPPI != 1
+#define ARM_CLOCK_ID          3u           /* BCM2835_VC_CLOCK_ID_ARM */
+#define TAG_GET_MEASURED      0x00030047u
+#define TAG_GET_THROTTLED     0x00030046u
+#define ARM_SETTLE_US         500000u     /* the firmware's change takes well under this */
+#define ARM_CLOSE_PERMILLE    20u         /* "there": within 2% of what was asked */
+#define E_AGREE_PERMILLE      2u          /* E measured twice: the same to 0.2% */
+#define MEASURE_TRIES         5u
+#define MEM_COHERENT_REGION   0x3e00000u  /* the baremetal tree's page for property calls */
+extern int32_t  lib_bcm2835_vc_set_clock_rate(uint32_t clock_id, uint32_t rate);  /* pi_support.c */
+extern uint32_t lib_bcm2835_mailbox_write_read(uint8_t channel, uint32_t data);
+
+static uint32_t property_get(uint32_t tag, uint32_t arg)
+{
+    volatile uint32_t *m = (volatile uint32_t *)(uintptr_t)MEM_COHERENT_REGION;
+    m[0] = 8 * 4; m[1] = 0; m[2] = tag; m[3] = 8; m[4] = 4; m[5] = arg; m[6] = 0; m[7] = 0;
+    PITREX_DSB();
+    (void)lib_bcm2835_mailbox_write_read(8, MEM_COHERENT_REGION);
+    if (m[1] != 0x80000000u) return 0;
+    return tag == TAG_GET_THROTTLED ? m[5] : m[6];
+}
+
+static int close_to(uint32_t a, uint32_t b, uint32_t permille)
+{
+    const uint32_t d = a > b ? a - b : b - a;
+    return (uint64_t)d * 1000u <= (uint64_t)b * permille;
+}
+
+static void arm_clock_steady(void)
+{
+    uvm2_pitrex_bus.arm_hz_before = property_get(TAG_GET_MEASURED, ARM_CLOCK_ID);
+    (void)lib_bcm2835_vc_set_clock_rate(ARM_CLOCK_ID, ARM_HZ_NOMINAL);
+    const uint32_t us0 = uvm2_now_us();
+    uint32_t hz;
+    do {
+        hz = property_get(TAG_GET_MEASURED, ARM_CLOCK_ID);
+    } while (!close_to(hz, ARM_HZ_NOMINAL, ARM_CLOSE_PERMILLE) && (uint32_t)(uvm2_now_us() - us0) < ARM_SETTLE_US);
+    uvm2_pitrex_bus.arm_hz = hz;
+    uvm2_pitrex_bus.throttled = property_get(TAG_GET_THROTTLED, 0);
+}
+#endif
+
 void uvm2_bus_init(void)
 {
     pitrex_ccnt_enable();      /* the Zero 1's start-up leaves it off (uvm2_pitrex_cpu.h) */
     uvm2_bus_halt();
     if (uvm2_pitrex_bus.init_result <= 0) return;
+#if RASPPI == 1
     uvm2_pitrex_bus.stage = UVM2_PITREX_STAGE_MEASURE_E;
     uvm2_measure_e();
     uvm2_pitrex_bus.stage = UVM2_PITREX_STAGE_MEASURE_LATCH;
     measure_latch_point();
+    uvm2_pitrex_bus.measure_tries = 1;
+#else
+    arm_clock_steady();
+    uint32_t tries = 0;
+    for (;;) {
+        tries++;
+        uvm2_pitrex_bus.stage = UVM2_PITREX_STAGE_MEASURE_E;
+        uvm2_measure_e();
+        const uint32_t e_before = uvm2_cycles_per_e_q8;
+        uvm2_pitrex_bus.stage = UVM2_PITREX_STAGE_MEASURE_LATCH;
+        measure_latch_point();
+        uvm2_measure_e();
+        if (!uvm2_pitrex_bus.e_measured || close_to(uvm2_cycles_per_e_q8, e_before, E_AGREE_PERMILLE)
+            || tries >= MEASURE_TRIES)
+            break;
+    }
+    uvm2_pitrex_bus.measure_tries = tries;
+#endif
     uvm2_pitrex_bus.stage = UVM2_PITREX_STAGE_BUS_READY;
 }
 

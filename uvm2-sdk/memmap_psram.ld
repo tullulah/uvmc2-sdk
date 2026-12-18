@@ -56,7 +56,11 @@ MEMORY
      *
      * 0x20060000 leaves 384 KB for the loader and 128 KB here, and stops at the top at
      * 0x20080000, where the scratch banks and the stack begin. */
-    SRAM(rwx) : ORIGIN = 0x20060000, LENGTH = 128k
+    /* A GAME MAY START IT LOWER (--defsym=__uvm2_sram_origin=...), when it owns the SRAM
+     * between its loader and here: one whose loader ends at 0x2002E000, keeps its depth
+     * buffer and tables there and gives the rest to this window (2026-11-09). */
+    SRAM(rwx) : ORIGIN = DEFINED(__uvm2_sram_origin) ? __uvm2_sram_origin : 0x20060000,
+                LENGTH = 0x20080000 - (DEFINED(__uvm2_sram_origin) ? __uvm2_sram_origin : 0x20060000)
     /* .bss GOES BACK TO PSRAM, and .data stays in SRAM. Mind the reason, because it
      * changed.
      *
@@ -119,7 +123,7 @@ SECTIONS
         /* The hot-path files (and the Rust crates, and core 1's loop) are EXCLUDED here and
          * picked up below, in .data, which lives in SRAM. Without the exclusion, this generic
          * rule would claim them: the first rule that matches wins. */
-        *(EXCLUDE_FILE(*uvm2_bus.c.obj *uvm2_draw.c.obj *uvm2_svc.c.obj *uvm2_svc_entry.s.obj *uvm2_core1.c.obj *libvectrex_draw_cabi.a:*) .text*)
+        *(EXCLUDE_FILE(*uvm2_bus.c.obj *uvm2_draw.c.obj *uvm2_svc.c.obj *uvm2_svc_entry.s.obj *uvm2_core1.c.obj *uvm2_input.c.obj *libvectrex_draw_cabi.a:*) .text*)
         . = ALIGN(4);
         *(.init)
         *(.fini)
@@ -203,6 +207,10 @@ SECTIONS
          * as described above. ~6 KB of the crate, plus uvm2_core1.c. */
         *libvectrex_draw_cabi.a:*(.text*)
         *uvm2_core1.c.obj(.text*)
+        /* AND THE CONTROLLERS' READ (uvm2_input.c), which core 1 runs between lists: from the
+         * PSRAM, a game (2026-11-09) read 0xFF -- nothing pressed -- 28 times a second with a
+         * button held, in some builds and not others (the cache, as core 0 left it). */
+        *uvm2_input.c.obj(.text*)
         . = ALIGN(4);
         /* THE RUST CRATE'S .bss, IN SRAM TOO, and this one is not about speed: it does not
          * WORK from the PSRAM. vectrex_bus keeps its batch index, its list fill and its

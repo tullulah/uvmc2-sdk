@@ -141,7 +141,47 @@ int main(void)
     int again = vpysoft_cloth(0, 0, 0, 12, 12, 10, 256);
     CHECK(hog >= 0 && none < 0 && again >= 0, "a second 12×12 cloth does not fit the point table and is refused; freeing the first makes room");
 
-    /* 7. the same calls, the same result */
+    /* 7. an open body: built while it moves, and its room is its own */
+    vpysoft_reset(); vpysoft_set_gravity(0, -9800, 0);
+    int web = vpysoft_open(16, 24);
+    int a0 = vpysoft_add_point(web, -500, 0, 0), a1 = vpysoft_add_point(web, 500, 0, 0);
+    vpysoft_pin(web, a0, -500, 0, 0); vpysoft_pin(web, a1, 500, 0, 0);
+    int prev = a0;
+    for (int k = 1; k < 5; k++) { int q = vpysoft_add_point(web, -500 + k * 200, 0, 0); vpysoft_add_spring(web, prev, q, 256, 1, 0); prev = q; }
+    vpysoft_add_spring(web, prev, a1, 256, 1, 0);
+    for (int i = 0; i < 100; i++) vpysoft_step();
+    vpysoft_point(web, 4, &x, &y, &z);                                  /* the thread's middle */
+    int32_t sag = -y;
+    /* a cross thread tied to that middle, after 100 steps of motion */
+    int a2 = vpysoft_add_point(web, 0, -600, 0); vpysoft_pin(web, a2, 0, -600, 0);
+    int tie = vpysoft_add_spring(web, 4, a2, 256, 1, 400);              /* shorter than the gap: taut */
+    for (int i = 0; i < 100; i++) vpysoft_step();
+    vpysoft_point(web, 4, &x, &y, &z);
+    CHECK(sag > 0 && tie >= 0 && y < -sag, "a thread between two pins sags %d under gravity; a taut cross thread tied to its middle pulls it down to %d", (int)sag, (int)y);
+    /* cutting: the cross thread first (the middle springs back), then a link of the
+       thread itself (its two halves hang from their pins) */
+    const int32_t pulled = vpysoft_spring_stretch(web, 3), low = y;    /* a link of the thread, pulled down */
+    vpysoft_cut(web, tie);
+    for (int i = 0; i < 100; i++) vpysoft_step();
+    vpysoft_point(web, 4, &x, &y, &z);
+    const int32_t eased = vpysoft_spring_stretch(web, 3);
+    CHECK(pulled > 0 && eased < pulled && vpysoft_spring_stretch(web, tie) == 0 && y > low,
+          "the cross thread stretches a link of the thread %d past its length; cut, it reads 0, the link eases to %d and the middle springs back from %d to %d",
+          (int)pulled, (int)eased, (int)low, (int)y);
+    vpysoft_cut(web, 2);                                                /* the link from point 3 to the middle */
+    for (int i = 0; i < 200; i++) vpysoft_step();
+    vpysoft_point(web, 4, &x, &y, &z);
+    vpysoft_draw2d(web, 80);
+    CHECK(y < -300 && x > 0 && vpysoft_stats()->drawn == 4,
+          "a link cut: the middle falls and hangs from the right pin at (%d,%d); %u of 6 springs drawn", (int)x, (int)y, vpysoft_stats()->drawn);
+    int more = vpysoft_cloth(0, 2000, 0, 3, 3, 10, 256);
+    int p_out = 0; for (int i = 0; i < 20; i++) p_out += vpysoft_add_point(web, 0, 0, 0) < 0;
+    int32_t ax, ay, az; vpysoft_point(more, 0, &ax, &ay, &az);
+    CHECK(more >= 0 && p_out == 20 - (16 - 7) && ay == 2000, "a body made after it does not take the open body's room; filling that room past 16 points is refused (%d refused) and leaves the other body where it was", p_out);
+    CHECK(vpysoft_add_spring(web, 0, 0, 256, 1, 0) < 0 && vpysoft_add_spring(web, 0, 99, 256, 1, 0) < 0 && vpysoft_add_point(more, 0, 0, 0) < 0,
+          "refused: a spring from a point to itself, one to a point that does not exist, a point added to a cloth");
+
+    /* 8. the same calls, the same result */
     int32_t h[2];
     for (int run = 0; run < 2; run++) {
         vpysoft_reset(); vpysoft_set_gravity(0, -9800, 0); vpysoft_set_floor(1, 0, 128);

@@ -118,6 +118,13 @@ pub static MT_ORA_X_ON: core::sync::atomic::AtomicU32 = core::sync::atomic::Atom
  * ~4-6% of a frame. Sweep them on the console with short dense strokes; if lowering one leaves
  * strokes short, it shows there first.
  *
+ * SWEPT ON A CONSOLE, 2026-11-05, MT_CLOSE live over the monitor on Tempest's high-score table
+ * (scores of 10101: lone vertical strokes, each closed by a short jump): at 11 the 1s came out
+ * SHORT, and only there; toggled against 16 every 3 s to compare. 16 stays: the reference's
+ * value is the physical one for this case, not a margin. It saved 1010 of 37276 cycles (2.7%).
+ * MT_CLOSE_LONG, the same way and the same evening, 21 against 11 on Tempest's attract: at 11 it
+ * cut the 1s AND other strokes. 21 stays too. MT_CLOSE_BLANK (29) was left unswept.
+ *
  * Same units as the constants (the T1CH gap for t1 = 8). 0 = the constant. Never below
  * H_T1CH_CONT (11): these lengthen the gap already emitted and cannot shorten it.
  * MT_CLOSE_BLANK is also read by uvm2_draw.c, whose own blanks (set_z, the re-zero, the frame

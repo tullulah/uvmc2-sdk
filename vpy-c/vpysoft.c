@@ -10,15 +10,19 @@
 #define ONE (1 << Q)
 
 typedef struct { int32_t p[3], o[3], pin[3]; uint8_t pinned; } pt_t;
-/* a, b: indices into s_p. rest Q8. stiff Q8 (256 = back to length every pass). */
+/* a, b: indices into s_p. rest Q8. stiff Q8 (256 = back to length every pass);
+ * 0 = CUT (add_spring clamps to 1, so 0 is never a live spring). */
 typedef struct { uint16_t a, b; int32_t rest; uint16_t stiff; uint8_t visible; } spring_t;
-enum { K_FREE = 0, K_CLOTH, K_BLOB, K_MESH };
+enum { K_FREE = 0, K_CLOTH, K_BLOB, K_MESH, K_OPEN };
 typedef struct {
     uint8_t kind;
     int     p0, np;               /* its points: s_p[p0 .. p0+np) */
     int     s0, ns;               /* its springs */
+    int     cp, cs;               /* the room it holds in each table: np and ns
+                                   * from birth, except an open body, which grows into it */
     int64_t area0;                /* a blob's own area, Q16 units² */
     int     pressure;             /* Q8 */
+    int     w;                    /* a cloth's points across a row (its curves walk the rows) */
 } body_t;
 
 static pt_t     s_p[VPYSOFT_MAX_POINTS];
@@ -92,7 +96,7 @@ static int free_run(int which, int n)
         int ok = 1;
         for (int b = 0; b < VPYSOFT_MAX_BODIES && ok; b++) {
             if (s_b[b].kind == K_FREE) continue;
-            const int f = which ? s_b[b].s0 : s_b[b].p0, c = which ? s_b[b].ns : s_b[b].np;
+            const int f = which ? s_b[b].s0 : s_b[b].p0, c = which ? s_b[b].cs : s_b[b].cp;
             if (start < f + c && f < start + n) { ok = 0; start = f + c - 1; }
         }
         if (ok) return start;
@@ -110,6 +114,7 @@ static int new_body(int kind, int np, int ns)
     if (p0 < 0 || s0 < 0) { s_stats.refused++; return -1; }
     body_t *B = &s_b[b];
     B->kind = (uint8_t)kind; B->p0 = p0; B->np = np; B->s0 = s0; B->ns = 0;
+    B->cp = np; B->cs = ns;
     B->area0 = 0; B->pressure = 0;
     return b;
 }
@@ -137,6 +142,7 @@ int vpysoft_cloth(int32_t x, int32_t y, int32_t z, int w, int h, int32_t cell, i
     const int ns = (w - 1) * h + w * (h - 1) + 2 * (w - 1) * (h - 1);
     const int b = new_body(K_CLOTH, w * h, ns);
     if (b < 0) return -1;
+    s_b[b].w = w;
     for (int r = 0; r < h; r++)
         for (int c = 0; c < w; c++)
             set_point(s_b[b].p0 + r * w + c, ((int64_t)x + (int64_t)c * cell) * ONE,
@@ -232,6 +238,49 @@ int vpysoft_mesh(const vpy_mesh *m, int32_t x, int32_t y, int32_t z, int stiff)
     return b;
 }
 
+/* AN OPEN BODY: the room is taken at birth and the shape is built afterwards, a
+ * point and a spring at a time, while it is already moving. A web, a rope bridge
+ * somebody is still tying: anything whose topology is the game's to decide. */
+int vpysoft_open(int max_points, int max_springs)
+{
+    const int b = new_body(K_OPEN, max_points, max_springs);
+    if (b >= 0) s_b[b].np = 0;
+    return b;
+}
+int vpysoft_add_point(int b, int32_t x, int32_t y, int32_t z)
+{
+    if (b < 0 || b >= VPYSOFT_MAX_BODIES || s_b[b].kind != K_OPEN) return -1;
+    body_t *B = &s_b[b];
+    if (B->np == B->cp) { s_stats.refused++; return -1; }
+    set_point(B->p0 + B->np, (int64_t)x * ONE, (int64_t)y * ONE, (int64_t)z * ONE);
+    return B->np++;
+}
+int vpysoft_add_spring(int b, int ia, int ib, int stiff_q8, int visible, int32_t rest)
+{
+    if (b < 0 || b >= VPYSOFT_MAX_BODIES || s_b[b].kind != K_OPEN) return -1;
+    body_t *B = &s_b[b];
+    if (ia < 0 || ib < 0 || ia >= B->np || ib >= B->np || ia == ib || B->ns == B->cs) { s_stats.refused++; return -1; }
+    add_spring(b, ia, ib, stiff_q8, visible);
+    if (rest > 0) s_s[B->s0 + B->ns - 1].rest = rest * ONE;
+    return B->ns - 1;
+}
+
+/* A CUT: the spring stops pulling and is not drawn. Its room is not given back --
+ * indices stay put, so a game's own table of springs stays true. */
+void vpysoft_cut(int b, int j)
+{
+    if (b < 0 || b >= VPYSOFT_MAX_BODIES || s_b[b].kind == K_FREE || j < 0 || j >= s_b[b].ns) return;
+    s_s[s_b[b].s0 + j].stiff = 0;
+}
+int32_t vpysoft_spring_stretch(int b, int j)
+{
+    if (b < 0 || b >= VPYSOFT_MAX_BODIES || s_b[b].kind == K_FREE || j < 0 || j >= s_b[b].ns) return 0;
+    const spring_t *s = &s_s[s_b[b].s0 + j];
+    if (!s->stiff) return 0;
+    const int32_t e[3] = { s_p[s->b].p[0] - s_p[s->a].p[0], s_p[s->b].p[1] - s_p[s->a].p[1], s_p[s->b].p[2] - s_p[s->a].p[2] };
+    return ((int32_t)spring_len(e) - s->rest) >> Q;
+}
+
 void vpysoft_free(int b) { if (b >= 0 && b < VPYSOFT_MAX_BODIES) s_b[b].kind = K_FREE; }
 
 static pt_t *pt(int b, int i)
@@ -261,6 +310,15 @@ void vpysoft_push(int b, int32_t vx, int32_t vy, int32_t vz)
         pt_t *p = &s_p[s_b[b].p0 + i];
         if (!p->pinned) for (int k = 0; k < 3; k++) p->o[k] -= d[k];   /* Verlet: a velocity is p - o */
     }
+}
+
+void vpysoft_nudge(int b, int i, int32_t vx, int32_t vy, int32_t vz)
+{
+    pt_t *p = pt(b, i);
+    if (!p || p->pinned) return;
+    p->o[0] -= (int32_t)((int64_t)vx * ONE / s_rate);
+    p->o[1] -= (int32_t)((int64_t)vy * ONE / s_rate);
+    p->o[2] -= (int32_t)((int64_t)vz * ONE / s_rate);
 }
 
 /* A BLOB'S PRESSURE: the area error put back, `pressure` of it per pass, by
@@ -312,6 +370,7 @@ void vpysoft_step(void)
         for (int it = 0; it < s_iter; it++) {
             for (int j = 0; j < B->ns; j++) {
                 const spring_t *s = &s_s[B->s0 + j];
+                if (!s->stiff) continue;
                 pt_t *a = &s_p[s->a], *c = &s_p[s->b];
                 const int wa = a->pinned ? 0 : 1, wc = c->pinned ? 0 : 1;
                 if (!(wa + wc)) continue;
@@ -341,6 +400,7 @@ void vpysoft_step(void)
         }
         for (int j = 0; j < B->ns; j++) {
             const spring_t *s = &s_s[B->s0 + j];
+            if (!s->stiff) continue;
             const int32_t e[3] = { s_p[s->b].p[0] - s_p[s->a].p[0], s_p[s->b].p[1] - s_p[s->a].p[1], s_p[s->b].p[2] - s_p[s->a].p[2] };
             const int64_t over = (int32_t)spring_len(e) - s->rest;   /* (int32: one vcvt; to int64 is a library call) */
             if (over > worst) worst = over;
@@ -356,16 +416,108 @@ void vpysoft_step(void)
     s_stats.area_error_q8 = (int32_t)worst_area;
 }
 
+/* CURVES (vpysoft_set_curves): a cloth's rows and columns and a blob's rim are each ONE smooth
+ * stroke through their points instead of a line per spring -- the SDK's uvm2_draw_curve, where the
+ * build has it. A cut spring ends a curve there. Not under occlusion (a curve is not cut where
+ * something hides it) nor when a point is behind the camera or off the screen: there, the lines as
+ * before. A mesh or an open body keeps its lines. Off by default. */
+static int s_curves;
+void vpysoft_set_curves(int on) { s_curves = on ? 1 : 0; }
+/* A TEST: 1 draws the top half of a cloth's rows each as one whole curve
+ * and the bottom half in pieces (vpy3d_curve_chunk), to see one correction on both at once. */
+int vpysoft_test_half_rows;
+
+static int32_t s_chain[3 * VPYSOFT_MAX_POINTS];
+/* points idx[0..n) of the body (absolute indices into s_p) as one curve, or their lines */
+static uint32_t chain_draw(const int *idx, int n, int br, int mode)
+{
+    if (n < 2) return 0;
+    if (n >= 3) {
+        for (int i = 0; i < n; i++) for (int k = 0; k < 3; k++) s_chain[3 * i + k] = s_p[idx[i]].p[k] >> Q;
+        if (vpy3d_curve_points(s_chain, n, br, mode == 0) == 0) return (uint32_t)(n - 1);
+    }
+    for (int i = 0; i + 1 < n; i++) {
+        const pt_t *a = &s_p[idx[i]], *c = &s_p[idx[i + 1]];
+        const int32_t ax = a->p[0] >> Q, ay = a->p[1] >> Q, az = a->p[2] >> Q;
+        const int32_t cx = c->p[0] >> Q, cy = c->p[1] >> Q, cz = c->p[2] >> Q;
+        if (mode == 2) vpy_draw_line_dev(ax, ay, cx, cy, br);
+        else vpy3d_line_world(ax, ay, az, cx, cy, cz, br);
+    }
+    return (uint32_t)(n - 1);
+}
+
+/* a cloth's or a blob's live, visible links as chains of curves; 1 if it drew the body */
+static int draw_curves(int b, int br, int mode)
+{
+    const body_t *B = &s_b[b];
+    static uint8_t right[VPYSOFT_MAX_POINTS], down[VPYSOFT_MAX_POINTS];
+    static int idx[VPYSOFT_MAX_POINTS + 1];
+    if (B->kind != K_CLOTH && B->kind != K_BLOB) return 0;
+    for (int i = 0; i < B->np; i++) right[i] = down[i] = 0;
+    for (int j = 0; j < B->ns; j++) {           /* which links are there to draw */
+        const spring_t *sp = &s_s[B->s0 + j];
+        if (!sp->visible || !sp->stiff) continue;
+        const int a = sp->a - B->p0, c = sp->b - B->p0;
+        if (B->kind == K_CLOTH) {
+            if (c == a + 1) right[a] = 1;
+            else if (c == a + B->w) down[a] = 1;
+        } else if (a >= 1 && c >= 1) {
+            right[a] = 1;                       /* rim i -> i+1 (the last one back to 1) */
+        }
+    }
+    uint32_t drawn = 0;
+    if (B->kind == K_CLOTH) {
+        const int w = B->w, h = B->np / w;
+        const int chunk = vpy3d_curve_chunk;
+        for (int r = 0; r < h; r++) {           /* the rows */
+            int n = 0;
+            if (vpysoft_test_half_rows) vpy3d_curve_chunk = r < h / 2 ? 0 : chunk;
+            for (int c = 0; c < w; c++) {
+                idx[n++] = B->p0 + r * w + c;
+                if (c + 1 == w || !right[r * w + c]) { drawn += chain_draw(idx, n, br, mode); n = 0; }
+            }
+        }
+        vpy3d_curve_chunk = chunk;
+        for (int c = 0; c < w; c++) {           /* the columns */
+            int n = 0;
+            for (int r = 0; r < h; r++) {
+                idx[n++] = B->p0 + r * w + c;
+                if (r + 1 == h || !down[r * w + c]) { drawn += chain_draw(idx, n, br, mode); n = 0; }
+            }
+        }
+    } else {                                    /* a blob's rim, points 1..n */
+        const int n = B->np - 1;
+        int cut = -1;                           /* a link not there, if any */
+        for (int i = 0; i < n; i++) if (!right[1 + i]) { cut = i; break; }
+        if (cut < 0) {                          /* whole: one closed curve */
+            for (int i = 0; i < n; i++) idx[i] = B->p0 + 1 + i;
+            idx[n] = B->p0 + 1;
+            drawn += chain_draw(idx, n + 1, br, mode);
+        } else {                                /* from just after a cut, a run per piece */
+            int m = 0;
+            for (int k = 0; k < n; k++) {
+                const int i = (cut + 1 + k) % n;
+                idx[m++] = B->p0 + 1 + i;
+                if (!right[1 + i]) { drawn += chain_draw(idx, m, br, mode); m = 0; }
+                else if (k == n - 1) { idx[m++] = B->p0 + 1 + (i + 1) % n; drawn += chain_draw(idx, m, br, mode); m = 0; }
+            }
+        }
+    }
+    s_stats.drawn = drawn; s_stats.shed = 0;
+    return 1;
+}
+
 /* every visible spring one stroke, at the lowest priority, within the budget */
 static void draw_mode(int b, int br, int mode)
 {
     if (b < 0 || b >= VPYSOFT_MAX_BODIES || s_b[b].kind == K_FREE) return;
     const int keep = vpy_get_priority();
     vpy_set_priority(VPY_PRI_LOW);
+    if (s_curves && mode != 1 && draw_curves(b, br, mode)) { vpy_set_priority(keep); return; }
     uint32_t drawn = 0, shed = 0;
     for (int j = 0; j < s_b[b].ns; j++) {
         const spring_t *s = &s_s[s_b[b].s0 + j];
-        if (!s->visible) continue;
+        if (!s->visible || !s->stiff) continue;
         if ((int)drawn >= s_budget) { shed++; continue; }
         const pt_t *a = &s_p[s->a], *c = &s_p[s->b];
         const int32_t ax = a->p[0] >> Q, ay = a->p[1] >> Q, az = a->p[2] >> Q;

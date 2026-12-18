@@ -391,6 +391,16 @@ int uvm2_sd_init(void) { return 1; }
 #ifdef UVM2_SD_HOST
 static int read_block(uint32_t lba, unsigned char *buf) { return uvm2_host_read(lba, buf); }
 static int write_block(uint32_t lba, const unsigned char *buf) { return uvm2_host_write(lba, buf); }
+static int read_blocks(uint32_t lba, unsigned char *buf, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++, buf += 512) if (!read_block(lba + i, buf)) return 0;
+    return 1;
+}
+static int write_blocks(uint32_t lba, const unsigned char *buf, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++, buf += 512) if (!write_block(lba + i, buf)) return 0;
+    return 1;
+}
 #else
 static int read_block(uint32_t lba, unsigned char *buf)
 {
@@ -427,6 +437,72 @@ static int write_block(uint32_t lba, const unsigned char *buf)
     return 1;
 }
 
+/* SEVERAL BLOCKS IN ONE COMMAND (CMD18 / CMD25) when FatFs asks for more than one: it does for
+ * every whole sector of an f_read or f_write, which is what an installer copying in pieces
+ * sends. The card's cost is per command, not per byte: one CMD24 per block meant a program
+ * cycle (and its busy wait) every 512 bytes, the same crawl the PiTrex's driver had in 4 KB
+ * pieces (2026-11-24). One block still goes by CMD17 / CMD24, as before. */
+static int wait_not_busy(void)
+{
+    for (int i = 0; i < 500000; i++) if (xfer(0xFF) == 0xFF) return 1;
+    return 0;
+}
+
+static int read_blocks(uint32_t lba, unsigned char *buf, uint32_t n)
+{
+    if (n == 1) return read_block(lba, buf);
+    cs(1);
+    if (command(18, s_sdhc ? lba : lba * 512u, 0xFF) != 0x00) { cs(0); return 0; }
+    int ok = 1;
+    for (uint32_t b = 0; ok && b < n; b++, buf += 512) {
+        uint8_t t = 0xFF;
+        for (int i = 0; i < 200000 && t == 0xFF; i++) t = xfer(0xFF);
+        if (t != 0xFE) { ok = 0; break; }
+        xfer_in(buf, 512);
+        xfer(0xFF); xfer(0xFF);               /* CRC, which we do not check */
+    }
+    /* STOP, whatever happened: a card left sending would answer the next command with data.
+     * The card goes on sending while CMD12 goes out, and the byte after it is a stuff byte
+     * that may look like an R1 (bit 7 clear): it is skipped, as FatFs's generic MMC driver
+     * does, then the R1, then busy until the card is ready. */
+    {
+        static const unsigned char stop[7] = { 0xFF, 0x40 | 12, 0, 0, 0, 0, 0xFF };
+        xfer_out(stop, 7);
+        xfer(0xFF);
+        uint8_t r = 0xFF;
+        for (int i = 0; i < 10 && (r & 0x80); i++) r = xfer(0xFF);
+        if (r & 0x80) ok = 0;
+        if (!wait_not_busy()) ok = 0;
+    }
+    cs(0);
+    return ok;
+}
+
+static int write_blocks(uint32_t lba, const unsigned char *buf, uint32_t n)
+{
+    if (n == 1) return write_block(lba, buf);
+    cs(1);
+    if (command(25, s_sdhc ? lba : lba * 512u, 0xFF) != 0x00) { cs(0); return 0; }
+    int ok = 1;
+    for (uint32_t b = 0; b < n; b++, buf += 512) {
+        xfer(0xFF);                            /* one guard byte before the token */
+        xfer(0xFC);                            /* start-of-block token, multiple write */
+        xfer_out(buf, 512);
+        xfer(0xFF); xfer(0xFF);                /* CRC, which the card ignores over SPI */
+        uint8_t r = 0xFF;
+        for (int i = 0; i < 1000 && (r & 0x11) != 0x01; i++) r = xfer(0xFF);
+        if ((r & 0x1F) != 0x05) { ok = 0; break; }
+        if (!wait_not_busy()) { ok = 0; break; }
+    }
+    /* The stop token ends the transfer, also after a rejected block; then the card is busy
+     * programming what it buffered, and it must finish before CS goes up (see write_block). */
+    xfer(0xFD);
+    xfer(0xFF);
+    if (!wait_not_busy()) ok = 0;
+    cs(0);
+    return ok;
+}
+
 #endif  /* UVM2_SD_HOST */
 
 /* ── THE DISK UNDER FatFs ─────────────────────────────────────────────────────────── */
@@ -450,22 +526,16 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     if (pdrv || !s_ready) return RES_NOTRDY;
     /* The card addresses 32 bits of sectors (2 TB). A GPT volume past that is not an SD card. */
     if (sector + count > 0x100000000ull) return RES_PARERR;
-    for (UINT i = 0; i < count; i++, buff += 512) {
-        uvm2_sd_diag.reads++;
-        if (!read_block((uint32_t)sector + i, buff)) return RES_ERROR;
-    }
-    return RES_OK;
+    uvm2_sd_diag.reads += count;
+    return read_blocks((uint32_t)sector, buff, count) ? RES_OK : RES_ERROR;
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
 {
     if (pdrv || !s_ready) return RES_NOTRDY;
     if (sector + count > 0x100000000ull) return RES_PARERR;
-    for (UINT i = 0; i < count; i++, buff += 512) {
-        uvm2_sd_diag.writes++;
-        if (!write_block((uint32_t)sector + i, buff)) return RES_ERROR;
-    }
-    return RES_OK;
+    uvm2_sd_diag.writes += count;
+    return write_blocks((uint32_t)sector, buff, count) ? RES_OK : RES_ERROR;
 }
 
 /* CTRL_SYNC is the only command FatFs sends with this configuration, and write_block already

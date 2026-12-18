@@ -58,6 +58,13 @@ typedef struct {
      * (uvm2_bus_pitrex.c, THE CLOCK OF A LIST; counted only with UVM2_PITREX_GRID), and of
      * every list since start-up. late_max is then the most cycles one was off by. */
     uint32_t slipped, slipped_total;
+    /* THE ARM'S CLOCK AROUND THE MEASUREMENTS (uvm2_bus_init): every cycle count above is in
+     * it. arm_hz_before what the firmware measured on arrival, arm_hz what it measured once
+     * the clock had been asked for and had settled; throttled the firmware's "get throttled"
+     * bits (0x1 under-voltage now, 0x2 capped now, 0x4 throttled now, 0x8 soft temperature
+     * limit now; the same << 16 since boot); measure_tries how many times E and the latch had
+     * to be measured before E agreed with itself on both sides of the latch curve. */
+    uint32_t arm_hz_before, arm_hz, throttled, measure_tries;
 } uvm2_pitrex_bus_t;
 
 extern uvm2_pitrex_bus_t uvm2_pitrex_bus;

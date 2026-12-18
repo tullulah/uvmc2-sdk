@@ -13,7 +13,8 @@
  *     made with. Springs alone let a ring fold flat under its own weight;
  *     pressure is what makes a blob a blob.
  *
- * Builders: a CLOTH (a flag, a net: w × h points, structural springs drawn and
+ * Builders: an OPEN body (room taken at birth, points and springs added while it
+ * moves: a web being spun), a CLOTH (a flag, a net: w × h points, structural springs drawn and
  * shear springs hidden), a BLOB (a ring round a centre point, in the x-y plane),
  * and any vpy3d MESH (every edge a spring — a wobbling crate, a jelly logo).
  * Points can be PINNED — held where the game says every frame (a flagpole, a
@@ -75,6 +76,26 @@ int  vpysoft_blob(int32_t x, int32_t y, int32_t z, int n, int32_t radius, int st
  * at half the stiffness — edges alone fold flat. Vertices are found from the
  * edges' ends, so a mesh with up to VPYSOFT_MAX_POINTS - 1 of them works. */
 int  vpysoft_mesh(const vpy_mesh *m, int32_t x, int32_t y, int32_t z, int stiff_q8);
+/* An OPEN body: room for `max_points` and `max_springs`, and nothing in it yet.
+ * Points and springs are added while it moves (a web being spun); the others'
+ * builders are fixed at birth. Returns the body id, or -1 (counted). */
+int  vpysoft_open(int max_points, int max_springs);
+/* A point added to an open body at (x,y,z), at rest: its local index, or -1. */
+int  vpysoft_add_point(int body, int32_t x, int32_t y, int32_t z);
+/* A spring between two of an open body's points. `rest` > 0 is its length in
+ * units (shorter than the gap pulls it taut); 0 takes the current distance.
+ * Returns its index in the body, or -1. */
+int  vpysoft_add_spring(int body, int a, int b, int stiff_q8, int visible, int32_t rest);
+/* Cut spring j of a body (any kind: a snapped thread, a torn flag): it stops
+ * pulling and is not drawn. Its room is not given back, so every other spring
+ * keeps its index. */
+void vpysoft_cut(int body, int j);
+/* How far spring j is past its length right now, in units: negative when slack,
+ * 0 when cut. NOT a force gauge: at the usual stiffness and iterations the solver
+ * puts a spring back to length whatever hangs on it (a weight 15× gravity on a
+ * taut thread moved its stretch by under 1%), so this reads geometry — a pin
+ * moved too far, a body torn apart — rather than load. */
+int32_t vpysoft_spring_stretch(int body, int j);
 void vpysoft_free(int body);
 
 int  vpysoft_points(int body);                                /* or 0 */
@@ -84,8 +105,13 @@ void vpysoft_pin(int body, int i, int32_t x, int32_t y, int32_t z);
 void vpysoft_unpin(int body, int i);
 /* Move every point of a body by (dx,dy,dz) per second, as a push (a hit, a gust). */
 void vpysoft_push(int body, int32_t vx, int32_t vy, int32_t vz);
+/* The same push, to point i alone: a pluck, a hit, a footstep. */
+void vpysoft_nudge(int body, int i, int32_t vx, int32_t vy, int32_t vz);
 
 void vpysoft_step(void);
+/* 1: a cloth's rows and columns and a blob's rim drawn as smooth strokes (the SDK's curves), one
+ * per unbroken run, not a line per spring; meshes and open bodies keep their lines. 0 (default) */
+void vpysoft_set_curves(int on);
 void vpysoft_draw(int body, int br, int occlude);
 void vpysoft_draw2d(int body, int br);
 

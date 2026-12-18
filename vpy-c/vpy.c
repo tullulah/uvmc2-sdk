@@ -98,10 +98,11 @@ static int16_t sb_clamp(int32_t v)
     return (int16_t)v;
 }
 
-/* Push one stroke in PiTrex deflection units. The single door into the frame. */
-static void sb_push_dev(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)
+/* Push one stroke in PiTrex deflection units. The single door into the frame. Its slot,
+ * or -1 if it was not kept. */
+static int sb_push_dev(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)
 {
-    if (br <= 0) return;             /* an unlit stroke is not a stroke */
+    if (br <= 0) return -1;          /* an unlit stroke is not a stroke */
     if (br > 127) br = 127;
 
     int slot;
@@ -109,7 +110,7 @@ static void sb_push_dev(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)
         slot = s_nsb++;
     } else {
         slot = sb_evict_slot(s_pri);
-        if (slot < 0) { s_stats.dropped++; return; }
+        if (slot < 0) { s_stats.dropped++; return -1; }
         s_stats.shed++;              /* a cheaper stroke made way for this one */
     }
     vpy_stroke_t *t = &s_sb[slot];
@@ -121,6 +122,7 @@ static void sb_push_dev(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)
 #ifdef VPY_COLOR
     t->col = (uint8_t)s_col;
 #endif
+    return slot;
 }
 
 #ifdef VPY_COLOR
@@ -155,9 +157,45 @@ void vpy_set_color(int r, int g, int b)
  * pan would step instead of glide. Anything that computes its own geometry —
  * vpy3d, a game with its own projection — comes in here instead and keeps the
  * full resolution the beam can actually resolve. */
+/* CURVES IN THE STROKE BUFFER (vpy_draw_curve_dev). An entry whose x0 is CURVE_MARK is one
+ * smooth stroke: y0 is where its points start in s_cpool and x1 how many there are. It keeps
+ * its place among the frame's strokes -- their order and their shedding -- and is drawn in
+ * vpy_flush by the SDK's uvm2_draw_curve, or as its segments where there is none. */
+#define CURVE_MARK INT16_MIN
+#ifndef VPY_CURVE_POOL
+#define VPY_CURVE_POOL 2048          /* points of the frame's curves, all of them */
+#endif
+static int16_t s_cpool[VPY_CURVE_POOL][2];
+static int     s_ncpool;
+int uvm2_draw_curve(const float *x, const float *y, int n);
+void uvm2_draw_intensity(int brightness);
+
 void vpy_draw_line_dev(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)
 {
     sb_push_dev(x0, y0, x1, y1, br);
+}
+
+/* A polyline in deflection units drawn as ONE smooth stroke (the SDK's uvm2_draw_curve) at
+ * this point of the frame. Its points are copied; a frame's curves share VPY_CURVE_POOL of
+ * them, and one that does not fit goes as its segments. 0 drawn as a curve, -1 as segments. */
+int vpy_draw_curve_dev(const int32_t *xy, int n, int br)
+{
+    if (n < 2) return -1;
+    if (s_ncpool + n > VPY_CURVE_POOL || br <= 0) {
+        for (int i = 1; i < n; i++) sb_push_dev(xy[2 * i - 2], xy[2 * i - 1], xy[2 * i], xy[2 * i + 1], br);
+        return -1;
+    }
+    const int at = s_ncpool;
+    for (int i = 0; i < n; i++) {
+        s_cpool[at + i][0] = sb_clamp(xy[2 * i]);
+        s_cpool[at + i][1] = sb_clamp(xy[2 * i + 1]);
+    }
+    s_ncpool += n;
+    const int slot = sb_push_dev(0, 0, 0, 0, br);   /* through the one door: order, shedding */
+    if (slot < 0) return -1;
+    vpy_stroke_t *t = &s_sb[slot];
+    t->x0 = CURVE_MARK; t->y0 = (int16_t)at; t->x1 = (int16_t)n; t->y1 = 0;
+    return 0;
 }
 
 void vpy_set_priority(int p)
@@ -165,6 +203,19 @@ void vpy_set_priority(int p)
     s_pri = (uint8_t)(p < 0 ? 0 : (p > 255 ? 255 : p));
 }
 int vpy_get_priority(void) { return (int)s_pri; }
+
+
+static void flush_curve(const vpy_stroke_t *t)
+{
+    const int16_t (*p)[2] = &s_cpool[t->y0];
+    const int n = t->x1, br = t->br & 0x7F;
+    static float x[VPY_CURVE_POOL], y[VPY_CURVE_POOL];
+    for (int i = 0; i < n; i++) { x[i] = (float)p[i][0] / VPY_SCALE; y[i] = (float)p[i][1] / VPY_SCALE; }
+    uvm2_draw_intensity(br);
+    if (uvm2_draw_curve(x, y, n) >= 0) return;
+    for (int i = 1; i < n; i++)      /* no curves in this build: its segments */
+        v_directDraw32(p[i - 1][0], p[i - 1][1], p[i][0], p[i][1], (uint8_t)br);
+}
 
 void vpy_flush(void)
 {
@@ -179,8 +230,10 @@ void vpy_flush(void)
 #ifdef VPY_COLOR
         if (t->col != last) { last = t->col; color_emit(s_pal[last]); }
 #endif
+        if (t->x0 == CURVE_MARK) { flush_curve(t); continue; }
         v_directDraw32(t->x0, t->y0, t->x1, t->y1, t->br & 0x7F);
     }
+    s_ncpool = 0;
 #ifdef VPY_COLOR
     if (last) color_emit(0);                         /* what is drawn outside libvpy: white */
     /* The palette starts again with the next frame, keeping the colour still set. */

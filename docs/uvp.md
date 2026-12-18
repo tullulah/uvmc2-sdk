@@ -92,7 +92,8 @@ same on every board (`uvm2-sdk/uvm2_uvp.c`); what differs is where the files go:
   shows the progress.
 * **UVMC2:** the cartridge's firmware cannot install anything by itself. A program built on
   the SDK does it, the installer (`installer.um2`), started from the cartridge's menu like a
-  game.
+  game. Its source is `tools/installer/`; `make uvm2` there builds it, and the `.um2` goes at
+  the card's top. It installs what is waiting, then lists the installed games to uninstall.
 
 Installing a package whose game is already on the card (a new version) first uninstalls the
 old one.
@@ -136,3 +137,4 @@ refuses to pack, for a UVMC2 target, a package that would not fit. The PiTrex al
 * `tools/uvp.py`: `pack` and `show`; the format, in its header.
 * `uvm2-sdk/uvm2_uvp.h` / `.c`: install, list and uninstall, for every board.
 * `uvm2-sdk/uvm2.mk`: `make uvp`.
+* `tools/installer/`: the UVMC2's installer.

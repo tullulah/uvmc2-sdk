@@ -10,16 +10,20 @@
 
 #define UVP_EXT        ".uvp"
 #define PATH_MAX_UVP   128
-/* A PIECE COPIED AT A TIME. On the PiTrex the card driver (the baremetal tree's sd.c) sends one
- * read or write command per call — CMD18 / CMD25 for several blocks — and the card's cost is
- * per command, not per byte: copying in 4 KB pieces made installing crawl there, where the
- * UVMC2, with its own driver, was quick (2026-11-24). The Pi has memory to spare for a big
- * piece; the UVMC2's SRAM does not, and does not need it. */
+/* A PIECE COPIED AT A TIME. Both card drivers send one read or write command per call —
+ * CMD18 / CMD25 for several blocks — and the card's cost is per command, not per byte: 4 KB
+ * pieces made installing crawl on the PiTrex (2026-11-24); the UVMC2's driver sent one command
+ * per BLOCK until 2026-11-29. The other limit is the screen: the installer draws between
+ * pieces, so a piece must take less than a frame or the beam goes dark (the PiTrex's 256 KB
+ * pieces flickered). Only an installer links this file, so the buffer costs no game its SRAM. */
+#ifndef UVM2_UVP_CHUNK
 #ifdef UVM2_PITREX
-#define CHUNK          (256u * 1024u)
+#define UVM2_UVP_CHUNK (64u * 1024u)
 #else
-#define CHUNK          4096u
+#define UVM2_UVP_CHUNK (16u * 1024u)
 #endif
+#endif
+#define CHUNK          UVM2_UVP_CHUNK
 #define ZIP_TAIL_MAX   1024u           /* the end record (tools/uvp.py writes no comment) */
 /* A package's central directory and its manifest are read whole. On the PiTrex memory is
  * plentiful; the UVMC2 installer keeps them small, and tools/uvp.py refuses to pack, for a
@@ -65,15 +69,12 @@ static const struct { const char *from, *to; } MAP[] = {
 };
 #endif
 #define RECORDS        TOP ".uvp"
-#ifdef UVM2_PITREX
 extern uint32_t uvm2_now_us(void);       /* how long an install took, in its record */
-/* WHERE THE TIME GOES, in the record too: reading the package, writing the files, opening and
- * closing them. A slow install is one of the three, and this says which. */
+/* WHERE THE TIME GOES, in the record too, on every board: reading the package, writing the
+ * files, opening and closing them, and the rest (the progress picture, mostly). A slow install
+ * is one of them, and this says which. */
 static uint32_t s_us_read, s_us_write, s_us_open;
 #define TIMED(acc, expr) do { const uint32_t t_ = uvm2_now_us(); expr; acc += uvm2_now_us() - t_; } while (0)
-#else
-#define TIMED(acc, expr) do { expr; } while (0)
-#endif
 
 /* ── small pieces ── */
 static uint32_t le16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
@@ -310,10 +311,8 @@ static int install(const char *path, uvm2_uvp_progress progress)
     uint32_t r = (uint32_t)snprintf(s_record, TEXT_MAX, "%s\n[installed]\nfiles = [", s_text);
     for (at = 0; zip_entry(&at, &e); ) if (destination(e.name, dst, sizeof dst)) total += e.size;
     int first = 1;
-#ifdef UVM2_PITREX
     const uint32_t t0 = uvm2_now_us();
     s_us_read = s_us_write = s_us_open = 0;
-#endif
     for (at = 0; ok && zip_entry(&at, &e); ) {
         if (!destination(e.name, dst, sizeof dst)) continue;
         ok = extract(&f, &e, dst, progress, m.title, &done, total);
@@ -326,11 +325,9 @@ static int install(const char *path, uvm2_uvp_progress progress)
     uvm2_sd_close(&f);
     if (ok) {
         r += (uint32_t)snprintf(s_record + r, TEXT_MAX - r, "]\nbytes = %u\n", (unsigned)total);
-#ifdef UVM2_PITREX
         r += (uint32_t)snprintf(s_record + r, TEXT_MAX - r, "install_ms = %u\nread_ms = %u\nwrite_ms = %u\nopen_close_ms = %u\n",
                                 (unsigned)((uvm2_now_us() - t0) / 1000u), (unsigned)(s_us_read / 1000u),
                                 (unsigned)(s_us_write / 1000u), (unsigned)(s_us_open / 1000u));
-#endif
         ok = uvm2_sd_stream_open(rec) && uvm2_sd_stream_put((const unsigned char *)s_record, r);
         uvm2_sd_stream_close();
     }

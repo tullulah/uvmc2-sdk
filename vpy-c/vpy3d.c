@@ -416,6 +416,46 @@ void vpy3d_line_world(int32_t ax, int32_t ay, int32_t az,
     vpy3d_line_cam(a, b, br);
 }
 
+/* A CHAIN OF POINTS AS ONE SMOOTH STROKE (vpy_draw_curve_dev, the SDK's uvm2_draw_curve): a
+ * rope, a row of a cloth, a blob's rim. world 1: x y z triples in world units, projected as
+ * vpy3d_line_world would; 0: x y z with z ignored, already in deflection units. -1 when the
+ * chain cannot be one curve -- too long, a point behind the near plane or off the screen (a
+ * curve is not clipped) -- and the caller draws it as its lines, which are. */
+#ifndef VPY3D_CURVE_MAX
+#define VPY3D_CURVE_MAX 128
+#endif
+/* vpy3d_curve_chunk > 1: a chain is drawn as curves of at most this many points, each one
+ * started by its own exact jump. A curve carries its error all along it, and the error depends on
+ * its shape: a cloth's rows, a different shape every frame, ended long one frame and short the
+ * next (PiTrex, 2026-12-12). Pieces of a few points stay round and take their error no further.
+ * 0: one curve for the whole chain. */
+int vpy3d_curve_chunk;
+int vpy3d_curve_points(const int32_t *xyz, int n, int br, int world)
+{
+    static int32_t xy[2 * VPY3D_CURVE_MAX];
+    if (n < 2 || n > VPY3D_CURVE_MAX) return -1;
+    for (int i = 0; i < n; i++) {
+        int32_t sx = xyz[3 * i], sy = xyz[3 * i + 1];
+        if (world) {
+            int32_t c[3];
+            vpy3d_to_camera(xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2], c);
+            if (!vpy3d_project(c, &sx, &sy)) return -1;
+        }
+        if (sx > s_clip_x || sx < -s_clip_x || sy > s_clip_y || sy < -s_clip_y) return -1;
+        xy[2 * i] = sx; xy[2 * i + 1] = sy;
+    }
+    if (vpy3d_curve_chunk > 1 && n > vpy3d_curve_chunk) {
+        const int c = vpy3d_curve_chunk;
+        int r = 0;
+        for (int k = 0; k + 1 < n; k += c - 1) {   /* each chunk shares its first point with the last's end */
+            const int m = n - k < c ? n - k : c;
+            if (vpy_draw_curve_dev(&xy[2 * k], m, br) != 0) r = -1;
+        }
+        return r;
+    }
+    return vpy_draw_curve_dev(xy, n, br);
+}
+
 /* ── building a mesh ─────────────────────────────────────────────────────── */
 int vpy3d_mesh_begin(vpy_mesh *m)
 {
@@ -1349,6 +1389,43 @@ static void ol_simplify(int a, int b, int n, float tol2)
         }
     }
 }
+/* vpy3d_outline_curves 1: each loop of the traced outline is ONE smooth stroke through its kept
+ * corners (vpy_draw_curve_dev, the SDK's uvm2_draw_curve), started and ended mid-way along its
+ * longest side, where the closing error lies along the line. 0, the default: its straight sides. */
+int vpy3d_outline_curves;
+static int32_t s_olxy[2 * (OL_MAX + 2)];
+static void ol_curve(int n, int br)
+{
+    /* the kept corners, in deflection units as ol_emit puts them */
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        if (!s_olk[i]) continue;
+        s_olxy[2 * m]     = (int32_t)((int64_t)s_olx[i] * 2 * s_clip_x / ZW - s_clip_x);
+        s_olxy[2 * m + 1] = (int32_t)(s_clip_y - (int64_t)s_oly[i] * 2 * s_clip_y / ZH);
+        m++;
+    }
+    if (m < 2) return;
+    /* the longest side (the closing one included) */
+    int best = 0; int64_t bl = -1;
+    for (int i = 0; i < m; i++) {
+        const int j = (i + 1) % m;
+        const int64_t dx = s_olxy[2 * j] - s_olxy[2 * i], dy = s_olxy[2 * j + 1] - s_olxy[2 * i + 1];
+        if (dx * dx + dy * dy > bl) { bl = dx * dx + dy * dy; best = i; }
+    }
+    /* from its middle round the loop and back: mid, best+1 .. best, mid */
+    static int32_t out[2 * (OL_MAX + 2)];
+    const int b1 = (best + 1) % m;
+    const int32_t mx = (s_olxy[2 * best] + s_olxy[2 * b1]) / 2, my = (s_olxy[2 * best + 1] + s_olxy[2 * b1 + 1]) / 2;
+    int k = 0;
+    out[2 * k] = mx; out[2 * k + 1] = my; k++;
+    for (int i = 0; i < m; i++) {
+        const int j = (b1 + i) % m;
+        out[2 * k] = s_olxy[2 * j]; out[2 * k + 1] = s_olxy[2 * j + 1]; k++;
+    }
+    out[2 * k] = mx; out[2 * k + 1] = my; k++;
+    vpy_draw_curve_dev(out, k, br);
+    s_stats.strokes++;
+}
 int vpy3d_outline_tagged(int br, int tol_q8, int min_edges)
 {
     int loops = 0;
@@ -1394,10 +1471,14 @@ int vpy3d_outline_tagged(int br, int tol_q8, int min_edges)
             s_olk[0] = s_olk[far_i] = 1;
             ol_simplify(0, far_i, n, tol * tol);
             ol_simplify(far_i, n, n, tol * tol);
-            int first = 0, last = 0;
-            for (int i = 1; i < n; i++)
-                if (s_olk[i]) { ol_emit(last, i, br); last = i; }
-            ol_emit(last, first, br);
+            if (vpy3d_outline_curves) {
+                ol_curve(n, br);
+            } else {
+                int first = 0, last = 0;
+                for (int i = 1; i < n; i++)
+                    if (s_olk[i]) { ol_emit(last, i, br); last = i; }
+                ol_emit(last, first, br);
+            }
             loops++;
         }
     }
@@ -1410,6 +1491,7 @@ void vpy3d_set_zbuf(int mode) { (void)mode; }
 void vpy3d_set_zjump(int32_t q16) { (void)q16; }
 void vpy3d_set_zouter(int on) { (void)on; }
 int vpy3d_outline_tagged(int br, int tol_q8, int min_edges) { (void)br; (void)tol_q8; (void)min_edges; return 0; }
+int vpy3d_outline_curves;
 void vpy3d_set_ztag(int on) { (void)on; }
 #define Z_ON 0
 #endif

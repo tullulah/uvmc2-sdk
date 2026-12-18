@@ -92,7 +92,14 @@ void irq_set_priority(uint num, uint8_t hardware_priority) { NVIC_IPR[num] = har
 
 /* ── the jack ── */
 
-static uint32_t s_ring[4096];   /* the stream's ring (uvm2_usbaudio_start): there is no DAC to borrow from */
+/* The stream's ring (uvm2_usbaudio_start): there is no DAC to borrow from. In SRAM, since the
+ * USB driver reads it every frame -- unless the game's own tables already fill the 220 KB SRAM
+ * window (one was over by 12 KB with these 16), which then names another section here:
+ * -DRP2350_JACK_RING_SECTION='".bss.jackring"' puts it in the PSRAM, where v1.4.19 had it. */
+#ifndef RP2350_JACK_RING_SECTION
+#define RP2350_JACK_RING_SECTION ".sram_bss"
+#endif
+static uint32_t s_ring[4096] __attribute__((section(RP2350_JACK_RING_SECTION)));
 static int s_on;
 
 int uvm2_jack_init(void)
@@ -118,6 +125,13 @@ void uvm2_jack_write_lr(const int16_t *l, const int16_t *r, int n) { uvm2_usbaud
 void uvm2_jack_write(const int16_t *s, int n) { uvm2_usbaudio_write_lr(s, s, n); }
 
 int uvm2_jack_ok(void) { return s_on; }
+/* the UVMC2's PIO/DMA diagnostics: none of that here (a game that prints them prints zeros) */
+int      uvm2_jack_sm(void)      { return -1; }
+int      uvm2_jack_dma(void)     { return -1; }
+uint32_t uvm2_jack_clk(void)     { return 0; }
+uint32_t uvm2_jack_div_q8(void)  { return 0; }
+uint32_t uvm2_jack_pinctrl(void) { return 0; }
+uint32_t uvm2_jack_base(void)    { return 0; }
 int uvm2_jack_set(int on) { (void)on; return s_on; }
 
 /* 1 while headphones take the sound: a game's console path goes quiet then (az_psg.c, and the

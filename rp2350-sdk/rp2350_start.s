@@ -86,6 +86,19 @@ gm_bss_loop:
     str     r2, [r0], #4
     b       gm_bss_loop
 gm_bss_done:
+    @ and .sram_bss [__sram_bss_start, __sram_bss_end): a game's .bss placed in the SRAM window
+    @ (rp2350_game_ram.ld). Weak: a script without the section leaves both 0, and this is a no-op.
+    .weak   __sram_bss_start
+    .weak   __sram_bss_end
+    ldr     r0, =__sram_bss_start
+    ldr     r1, =__sram_bss_end
+    movs    r2, #0
+gm_sbss_loop:
+    cmp     r0, r1
+    bhs     gm_sbss_done
+    str     r2, [r0], #4
+    b       gm_sbss_loop
+gm_sbss_done:
     @ Run the C++ static constructors — nothing else will (see the linker
     @ script). A C game's array is empty, so this costs it four instructions.
     ldr     r0, =__init_array_start

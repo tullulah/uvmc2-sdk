@@ -426,6 +426,20 @@ static void stack_check(void)
     if (__StackOneBottom[0] != STACK_PAINT) uvm2_stats.stack_overflow |= 2u;
 }
 #endif /* UVM2_PITREX */
+#else /* UVM2_BIOS */
+/* THE CONSOLE'S RESET BUTTON ON THE VECTREX STUDIO CARTRIDGE: the same test as above (DDRB
+ * reading 0 between frames, since every list sets it to 0x9F), made here, on the core that
+ * owns the bus. It only COUNTS: the BIOS's firmware compares `uvm2_reset_seen` once a frame
+ * while a game runs and goes back to its menu (bios.rs). Its own older check read DDRB from
+ * the game's core, while this one drove the VIA, and fired by itself; a write the bus
+ * misplaces leaves DDRB at 0x81 (uvm2_input.c), never at 0. */
+volatile uint32_t uvm2_reset_seen, uvm2_reset_polls;
+static void reset_poll(void)
+{
+    if (uvm2_frame_done == 0u) return;   /* until a list has set it, DDRB is 0 from start-up */
+    uvm2_reset_polls++;
+    if (uvm2_via_read(UVM2_VIA_DDRB) == 0) uvm2_reset_seen++;
+}
 #endif
 volatile uint32_t uvm2_cached_axes;
 
@@ -741,9 +755,7 @@ static void core1_main(void)
                 if (time_us_32() - t_idle >= period_us) {
                     t_idle = time_us_32();
                     uvm2_single_cycles = 0;
-#ifndef UVM2_BIOS
                     reset_poll();                 /* first: it decides whether input is read */
-#endif
 #ifndef UVM2_NO_INPUT
                     /* NOT THROUGH A VIA THAT WAS JUST RESET. Before the first frame nothing
                      * has programmed it on a restart: the console's reset button put DDRB
@@ -849,8 +861,8 @@ static void core1_main(void)
             if (++since_check >= STACK_CHECK_FRAMES) { since_check = 0; stack_check(); }
         }
 #endif
-        reset_poll();
 #endif
+        reset_poll();
 
         /* HOW LONG THE LIST TAKES AGAINST WHAT IT ASKS FOR, which is the one figure that
          * separates two opposite faults and which we did not have.

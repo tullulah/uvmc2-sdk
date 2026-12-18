@@ -53,6 +53,8 @@ void vpyrope_step(void);
  * with x, y as device units */
 void vpyrope_draw(int rope, int br, int occlude);
 void vpyrope_draw2d(int rope, int br);
+/* 1: each rope drawn as ONE smooth stroke (the SDK's curves), not a line per link; 0 (default) */
+void vpyrope_set_curves(int on);
 
 typedef struct {
     uint32_t ropes, points;     /* in use */

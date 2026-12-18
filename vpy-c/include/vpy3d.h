@@ -166,6 +166,12 @@ void vpy3d_line_world(int32_t ax, int32_t ay, int32_t az,
 /* Project one camera-space point to deflection units. 0 if behind the near
  * plane, in which case sx and sy are untouched. */
 int  vpy3d_project(const int32_t *cam, int32_t *sx, int32_t *sy);
+/* A chain of n points (x y z triples) as ONE smooth stroke: world 1 projects them as
+ * vpy3d_line_world, 0 takes them as deflection units (z ignored). 0 drawn; -1 not (too long, behind
+ * the camera or off the screen): draw its lines instead. */
+int  vpy3d_curve_points(const int32_t *xyz, int n, int br, int world);
+/* most points per curve drawn by vpy3d_curve_points (each piece its own jump); 0 = no limit */
+extern int vpy3d_curve_chunk;
 /* Move a point from world into camera space. */
 void vpy3d_to_camera(int32_t wx, int32_t wy, int32_t wz, int32_t *out);
 
@@ -486,6 +492,9 @@ void vpy3d_set_zouter(int on);
  * too small in the buffer for vpy3d_set_zjump to tell their outline from their inside: draw
  * them filled and tagged, do not draw their meshes, and call this. Returns the loops drawn. */
 int vpy3d_outline_tagged(int br, int tol_q8, int min_edges);
+/* 1: each traced outline loop is ONE smooth stroke (vpy_draw_curve_dev), from mid-way along its
+ * longest side; 0 (default): its straight sides */
+extern int vpy3d_outline_curves;
 /* The surfaces filled from now on are TAGGED (1) or not (0, the default): a bit kept in the
  * depth buffer's lowest. Under vpy3d_set_zjump a stroke with an untagged cell beside it --
  * background, or another thing's surface -- is on its model's outline and stays, whatever the
