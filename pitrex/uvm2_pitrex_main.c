@@ -662,6 +662,9 @@ __attribute__((used)) void uvm2_pitrex_fault_core0(void)
 /* A resident image (uvm2_pitrex_loader.c) has things to do before the first report; a
  * program has not. */
 __attribute__((weak)) void uvm2_pitrex_early(void) { }
+/* 1 in a resident image (the menu) that a program has come back to; 0 at power-on and in every
+ * other image (uvm2_pitrex_loader.c). */
+__attribute__((weak)) int uvm2_pitrex_came_back(void) { return 0; }
 
 /* WHAT THE MENU HANDED OVER, FOR THE LIBRARY'S OWN READER. The baremetal tree's programs ask
  * for their launch parameters with getLoadParameter (pi_support.c), which reads them through
@@ -758,8 +761,11 @@ void uvm2_runtime_init(void)
 #endif
     /* ON EVERY BOARD, one core or two. These two were inside the #ifdef above, so on the first
      * Zero no game ever loaded its settings or showed a screen before starting (2026-12-18). */
-    /* The calibration wizard if buttons 2+3 are held at start-up, as on the .um2. */
-    uvm2_config_boot_combo();
+    /* The calibration wizard if buttons 2+3 are held at start-up, as on the .um2. NOT WHEN A
+     * PROGRAM CAME BACK TO THE MENU: it is left by holding the four buttons, and the fingers
+     * still on 2 and 3 as the menu started opened the wizard (first Zero, 2026-12-18). */
+    if (uvm2_pitrex_came_back()) uvm2_game_settings();
+    else uvm2_config_boot_combo();
     /* And the game's OPTIONS screen, if it declared one (UVM2_SETTING_OPTIONS), as on the
      * .um2: every launch with START IN MENU, button 4 held with START IN GAME. A resident image
      * is a menu already and declares none. */

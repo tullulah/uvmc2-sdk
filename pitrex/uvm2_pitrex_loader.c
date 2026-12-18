@@ -40,6 +40,17 @@ void *uvm2_pitrex_loader_keep(void)
     return (void *)(((uintptr_t)__end__ + 15u) & ~(uintptr_t)15u);
 }
 
+/* HOW MANY TIMES THIS IMAGE HAS STARTED, in the last word of the kept block: 0 until the first
+ * start after power-on has counted itself. */
+static int s_came_back;
+int uvm2_pitrex_came_back(void) { return s_came_back; }
+static void count_start(void)
+{
+    volatile uint32_t *starts = (volatile uint32_t *)((char *)uvm2_pitrex_loader_keep() + UVM2_LOADER_KEEP_BYTES) - 1;
+    s_came_back = *starts != 0u;
+    ++*starts;
+}
+
 /* THE HEAP. The baremetal library's sbrk (cstubs.c) starts the C heap at `_end`: the image's
  * own end, which is exactly where a resident image keeps what must survive a program — the
  * kept block and the copy of .data (uvm2_pitrex_loader_entry.S). A menu that never calls
@@ -71,6 +82,7 @@ void *__wrap__sbrk(int incr) { return heap_more(incr); }
  * of the file system's state, and after a program came back it is zero again. */
 void uvm2_pitrex_early(void)
 {
+    count_start();
     f_mount(&s_fs, "", 1);
     s_settings.loader    = uvm2_loader_again;
     s_settings.resetType = RESET_TYPE_CONTINUE_LOADER;

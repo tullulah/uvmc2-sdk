@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 /* The kept block: UVM2_LOADER_KEEP_BYTES, zero the first time, then whatever was left in it
- * before the last launch. */
+ * before the last launch. Its last word is the SDK's own (uvm2_pitrex_came_back). */
 void *uvm2_pitrex_loader_keep(void);
 
 /* Read a program image from the card (a path such as "piZero2/aae.img") to where programs
