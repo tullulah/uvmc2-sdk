@@ -595,6 +595,10 @@ __asm__(
 "    str   r3, [r1, #24]\n"
 "    str   r2, [r1, #0]\n"                   /* the kind last: it is what says there is one */
 "    ldr   sp, =" STR(__svc_stack_top0) "\n"
+"    mov   r3, #0x40000000\n"                /* the floating-point unit, if it is what faulted, */
+"    vmsr  fpexc, r3\n"                      /* answers again: the report prints with it */
+"    mov   r3, #0x03000000\n"
+"    vmsr  fpscr, r3\n"
 "    b     uvm2_pitrex_fault_core0\n"
 #else
 "    mrc   p15, 0, r3, c0, c0, 5\n"          /* which core */
@@ -749,13 +753,15 @@ void uvm2_runtime_init(void)
         while ((uint32_t)(uvm2_now_us() - t0) < 200000u) { }   /* let it take the loop */
     }
     uvm2_pitrex_report();                 /* core 1 in the loop, on the bus */
+#endif
+    /* ON EVERY BOARD, one core or two. These two were inside the #ifdef above, so on the first
+     * Zero no game ever loaded its settings or showed a screen before starting (2026-12-18). */
     /* The calibration wizard if buttons 2+3 are held at start-up, as on the .um2. */
     uvm2_config_boot_combo();
     /* And the game's OPTIONS screen, if it declared one (UVM2_SETTING_OPTIONS), as on the
      * .um2: every launch with START IN MENU, button 4 held with START IN GAME. A resident image
      * is a menu already and declares none. */
     uvm2_options_boot();
-#endif
 }
 
 /* EVERY DATA CACHE LEVEL CLEANED AND INVALIDATED, before the program touches its own state.
@@ -795,6 +801,7 @@ static void pitrex_dcache_clean_invalidate_all(void)
 int main(int argc, char *argv[])
 {
     (void)argc; (void)argv;
+    pitrex_fpu_runfast();
     pitrex_dcache_clean_invalidate_all();
     uvm2_runtime_init();
     return uvm2_game_main();

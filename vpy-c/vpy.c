@@ -1314,6 +1314,55 @@ __attribute__((weak)) int uvm2_draw_curve(const float *x, const float *y, int n)
     return -1;
 }
 __attribute__((weak)) void uvm2_draw_intensity(int brightness) { (void)brightness; }
+
+/* BEZIER PATHS. A path whose intensity has its top bit set is one curve of cubic beziers,
+ * fitted to what was traced instead of cut into strokes (originals/badapple/tools/
+ * trace_beziers.py): after the same four bytes, the start's fraction (x, y, in quarters of a
+ * unit) and seg_count x 3 x (dx i8, dy i8), also quarters: two controls and an end, each from
+ * the point before. Up to 255 pieces, drawn in one go (uvm2_draw_bezier); where the platform
+ * has no curves, as strokes of about REC_BZ_STEP units. */
+#define REC_BZ       0x80
+#define REC_BZ_MAX   (3 * 255 + 1)
+#define REC_BZ_STEP  4.f
+__attribute__((weak)) int uvm2_draw_bezier(const float *x, const float *y, int n)
+{
+    (void)x; (void)y; (void)n;
+    return -1;
+}
+static const unsigned char *rec_bezier(const unsigned char *p, int x, int y, int scale)
+{
+    static float cx[REC_BZ_MAX], cy[REC_BZ_MAX];
+    static int no_curves;
+    const int br = p[2] & 0x7F, segs = p[3], n = 3 * segs + 1;
+    const float k = (float)scale / (128.f * 4.f);
+    int32_t qx = 4 * (int32_t)(int8_t)p[0] + p[4], qy = 4 * (int32_t)(int8_t)p[1] + p[5];
+    p += 6;
+    for (int i = 0; i < n; i++) {
+        if (i) { qx += (int8_t)p[0]; qy += (int8_t)p[1]; p += 2; }
+        const float fx = (float)x + (float)qx * k, fy = (float)y + (float)qy * k;
+        cx[i] = fx > 127.f ? 127.f : fx < -127.f ? -127.f : fx;
+        cy[i] = fy > 127.f ? 127.f : fy < -127.f ? -127.f : fy;
+    }
+    if (!no_curves) {
+        uvm2_draw_intensity(br);
+        if (uvm2_draw_bezier(cx, cy, n) >= 0) return p;
+        no_curves = 1;
+    }
+    for (int s = 0; s < segs; s++) {
+        const float *X = cx + 3 * s, *Y = cy + 3 * s;
+        const float dx = X[3] - X[0], dy = Y[3] - Y[0];
+        int steps = 1 + (int)(((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy)) / REC_BZ_STEP);
+        float ox = X[0], oy = Y[0];
+        for (int i = 1; i <= steps; i++) {
+            const float t = (float)i / (float)steps, u = 1.f - t;
+            const float a = u * u * u, b = 3.f * u * u * t, c = 3.f * u * t * t, d = t * t * t;
+            const float nx = a * X[0] + b * X[1] + c * X[2] + d * X[3], ny = a * Y[0] + b * Y[1] + c * Y[2] + d * Y[3];
+            sb_push_dev((int32_t)(ox * VPY_SCALE), (int32_t)(oy * VPY_SCALE), (int32_t)(nx * VPY_SCALE), (int32_t)(ny * VPY_SCALE), br);
+            ox = nx; oy = ny;
+        }
+    }
+    return p;
+}
 #ifndef VPY_REC_SMOOTH
 #define VPY_REC_SMOOTH 1
 #endif
@@ -1331,6 +1380,7 @@ void vpy_draw_recording(const unsigned char *rec, int x, int y, int scale, int f
     int chains = (int)p[0] | ((int)p[1] << 8);
     p += 2;
     for (int c = 0; c < chains; c++) {
+        if (p[2] & REC_BZ) { p = rec_bezier(p, x, y, scale); continue; }
         int br   = p[2];
         int segs = p[3];
         int32_t px = rec_q4_clamp((int32_t)x * 16 + (((int32_t)(int8_t)p[0] * scale) >> 3));

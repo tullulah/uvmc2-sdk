@@ -140,6 +140,7 @@ int uvm2_pitrex_launch(const char *path, const char *param1, const char *param2,
     /* As the baremetal tree's loader does it (loaderMain.c, startWithCurrentSettings): the
      * program is a kernel and sets the machine up again from nothing. */
     PITREX_ISB(); PITREX_DSB(); PITREX_DMB();
+    PITREX_CLEAN_DATA();
     mmu_disable();
     cache_flush();
     {

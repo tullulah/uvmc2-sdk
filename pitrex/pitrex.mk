@@ -161,6 +161,16 @@ ifneq ($(PITREX_CMD_CAPACITY),)
 PITREX_DEFS += -DUVM2_CMD_CAPACITY=$(PITREX_CMD_CAPACITY)u
 endif
 
+# PITREX_WITH: a makefile read here, for something that goes into any program without its own
+# makefile naming it (a service of the board the program shares its time with). It gives
+# PITREX_WITH_SRCS, compiled like this board's own files with PITREX_WITH_CFLAGS besides, and
+# adds to PITREX_LDFLAGS.
+PITREX_WITH_SRCS :=
+ifneq ($(PITREX_WITH),)
+include $(PITREX_WITH)
+endif
+PITREX_WITH_OBJS := $(patsubst %.c,$(PITREX_BUILD)/with/%.o,$(notdir $(PITREX_WITH_SRCS)))
+
 # The baremetal tree's headers go LAST, after the game's own folders: a port includes
 # <vectrex/vectrexInterface.h> meaning the SDK's v_* declarations (pitrex-sim/include), and
 # the tree has a header of that same name for its own drawing library.
@@ -278,6 +288,13 @@ $(PITREX_BUILD)/game/%.o: %.c $(PITREX_FLAGS_FILE)
 	@mkdir -p $(dir $@)
 	$(PITREX_CC) $(PITREX_GAME_CFLAGS) $(PITREX_GAME_DEFS) -Dmain=uvm2_game_main -MMD -MP -c $< -o $@
 
+define PITREX_WITH_RULE
+$(PITREX_BUILD)/with/$(basename $(notdir $(1))).o: $(1) $(PITREX_FLAGS_FILE)
+	@mkdir -p $$(dir $$@)
+	$(PITREX_CC) $(PITREX_ALL_CFLAGS) $(PITREX_WITH_CFLAGS) $(PITREX_CFLAGS) $(PITREX_BM_INCS) -MMD -MP -c $$< -o $$@
+endef
+$(foreach s,$(PITREX_WITH_SRCS),$(eval $(call PITREX_WITH_RULE,$(s))))
+
 define PITREX_CXX_RULE
 $(PITREX_BUILD)/game/$(basename $(notdir $(1))).o: $(1) $(PITREX_FLAGS_FILE)
 	@mkdir -p $$(dir $$@)
@@ -289,7 +306,7 @@ $(foreach s,$(PITREX_CXX_SRCS),$(eval $(call PITREX_CXX_RULE,$(s))))
 # THE HEADERS ARE DEPENDENCIES TOO (the compiler writes them next to each object): a header
 # that changed and an object that did not is an image that links without a word and runs the
 # old code.
--include $(PITREX_SDK_OBJS:.o=.d) $(PITREX_GAME_OBJS:.o=.d) $(PITREX_CXX_OBJS:.o=.d)
+-include $(PITREX_WITH_OBJS:.o=.d) $(PITREX_SDK_OBJS:.o=.d) $(PITREX_GAME_OBJS:.o=.d) $(PITREX_CXX_OBJS:.o=.d)
 
 # cargo decides by itself whether anything changed; it runs in the crate's folder so rustup
 # reads the SDK's rust-toolchain.toml.
@@ -303,10 +320,10 @@ $(PITREX_DRAW_LIB): pitrex-draw-lib
 # Link order is the baremetal tree's own (Rules.mk): the heap script is a positional
 # argument and goes before -lbaremetal. No libvectrexInterface: its drawing layer is the
 # one this SDK replaces.
-$(PITREX_BUILD)/$(UVM2_NAME).elf: $(PITREX_ENTRY_OBJ) $(PITREX_SDK_OBJS) $(PITREX_GAME_OBJS) $(PITREX_CXX_OBJS) $(PITREX_DRAW_LIB)
+$(PITREX_BUILD)/$(UVM2_NAME).elf: $(PITREX_ENTRY_OBJ) $(PITREX_WITH_OBJS) $(PITREX_SDK_OBJS) $(PITREX_GAME_OBJS) $(PITREX_CXX_OBJS) $(PITREX_DRAW_LIB)
 	$(PITREX_CC) -fuse-ld=bfd -nostartfiles $(PITREX_ARCH) -Wl,--gc-sections $(PITREX_LDFLAGS) \
 	    -Wl,-Map,$(PITREX_BUILD)/$(UVM2_NAME).map -L$(PITREX_LIB) -o $@ \
-	    $(PITREX_ENTRY_OBJ) $(PITREX_SDK_OBJS) $(PITREX_GAME_OBJS) $(PITREX_CXX_OBJS) $(PITREX_DRAW_LIB) \
+	    $(PITREX_ENTRY_OBJ) $(PITREX_WITH_OBJS) $(PITREX_SDK_OBJS) $(PITREX_GAME_OBJS) $(PITREX_CXX_OBJS) $(PITREX_DRAW_LIB) \
 	    $(PITREX_CXX_LIBS) -lm -lc $(PITREX_LIB)/linkerHeapDefBoot.ld -lbaremetal -lgcc
 
 # The Pi's firmware jumps to the LOAD address, not to the ELF's entry point: the baremetal

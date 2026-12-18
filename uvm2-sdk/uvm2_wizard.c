@@ -679,6 +679,21 @@ UVM2_COLD void uvm2_config_boot_combo(void)
      * game defines it. */
     uvm2_game_settings();
 
+#if defined(UVM2_PITREX) && !defined(UVM2_DUAL_CORE)
+    /* ONE CORE (the first Zero): nobody refreshes the cache but this core, after each list, and
+     * there has been none yet. The same three idle periods are spent here, with the once-a-frame
+     * call in each: a Bluetooth controller's buttons come in through it. */
+    {
+        enum { IDLE_PERIODS = 3, IDLE_PERIOD_US = 20000 };
+        extern void uvm2_pitrex_menu_poll(void), uvm2_pitrex_between_lists(void);
+        for (int i = 0; i < IDLE_PERIODS; i++) {
+            const uint32_t t0 = uvm2_now_us();
+            uvm2_pitrex_menu_poll();
+            while ((uint32_t)(uvm2_now_us() - t0) < IDLE_PERIOD_US) { }
+            uvm2_pitrex_between_lists();
+        }
+    }
+#else
     /* uvm2_stats is not volatile, and core 1 is the one advancing this: read it as volatile
      * or the loop may never see it move. */
     volatile const uint32_t *idle = &uvm2_stats.idle_frames;
@@ -688,6 +703,7 @@ UVM2_COLD void uvm2_config_boot_combo(void)
     for (uint32_t spin = 0; *idle - start < 3u; spin++) {
         if (spin > 50000000u) { uvm2_boot_combo = 2; return; }
     }
+#endif
     const uint8_t held = (uint8_t)~uvm2_cached_buttons;       /* active low: 1 = pressed */
     if ((held & 0x06u) != 0x06u) { uvm2_boot_combo = 0; return; }   /* buttons 2 (bit 1) and 3 (bit 2) */
     uvm2_boot_combo = 1;
