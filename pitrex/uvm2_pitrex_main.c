@@ -470,7 +470,7 @@ void uvm2_pitrex_menu_poll(void)
      * watch the button; the same check runs here. The list is replayed in series on this
      * core, so the last one has finished and the bus is free. Found on a real Zero 1,
      * 2026-11-26: the reset button did nothing. */
-    if (!(uvm2_via_read(UVM2_VIA_IER) & UVM2_PITREX_RESET_MARK)) uvm2_pitrex_reset_seen = 1u;
+    if (uvm2_pitrex_reset_pressed()) uvm2_pitrex_reset_seen = 1u;
 #endif
     if (uvm2_pitrex_reset_seen) reset_to_menu();
     /* core 1 faulted and parked itself: say so and leave */

@@ -1921,6 +1921,11 @@ void uvm2_draw_penup(void) { s_penup_pending = 1; }
  * same value. It is the same fault that already cost VK_RUNG_STEP and the draw scale. */
 volatile int32_t uvm2_soft_start = UVM2_SOFT_START;
 
+/* EVERY JUMP ON ITS TARGET (uvm2_draw.h): whatever its rate it carries its remainder in the unit
+ * in front, whose rate is worked out for the time it really lasts. */
+static int s_jump_exact;
+void uvm2_draw_jump_exact(int on) { s_jump_exact = on; }
+
 /* THE FRAME CLOSE: neither recalibration to the rails nor silence at the end.
  *
  * It travels with the SR dialect because it is part of that method, not a loose knob. At 0 you get
@@ -2343,7 +2348,7 @@ static void move_one(int dx, int dy)
      * list; checked by hashing the lists of eleven game frames before and after. The copy is
      * taken BEFORE the soft-start block nudges px_/py_ by one. */
     int32_t jx_ = 0, jy_ = 0; uint32_t jt1_ = 0; int have_j_ = 0;
-    if (uvm2_soft_start > 0) {
+    if (uvm2_soft_start > 0 || s_jump_exact) {
         /* THE CRITERION IS THE JUMP'S RATE, NOT ITS DISTANCE. Measured over 198 captured
          * transports that move anything: the 19 that carry a tiny unit in front have rate
          * 124..126, and of the 179 that do not, **none** reaches 124. Perfect separation, no
@@ -2360,7 +2365,7 @@ static void move_one(int dx, int dy)
         jx_ = px_; jy_ = py_; jt1_ = pt1_; have_j_ = 1;
         const int rate = (px_ < 0 ? -px_ : px_) > (py_ < 0 ? -py_ : py_)
                        ? (px_ < 0 ? -px_ : px_) : (py_ < 0 ? -py_ : py_);
-        if (rate >= uvm2_soft_start) {
+        if (s_jump_exact || rate >= uvm2_soft_start) {
             /* THE TINY UNIT CARRIES THE RESIDUE, not a fixed step.
              *
              * Verified on captured transport #45: the jump asks for -20.25 units in X; the
@@ -2411,6 +2416,8 @@ static void move_one(int dx, int dy)
                 vx_ramp_params_jump(res_x, res_y, &ax, &ay, &at1);
 #endif
                 if (at1 > (uint32_t)t1p) at1 = (uint32_t)t1p;   /* measured: ALWAYS t1 = 8 */
+                /* (the rate above is for the time it had before that cap) */
+                if (s_jump_exact) vx_ramp_params_with_t1(res_x, res_y, (int32_t)UVM2_Q, at1, &ax, &ay);
                 struct vx_sink s0 = s_sink_cache;      /* local copy: the call wants non-const */
                 struct vx_timings k0 = s_k_cache;
                 /* THE LONG RAMP COMES AFTER THIS ONE, so the beam is blanked BEFORE this
@@ -2884,6 +2891,81 @@ int32_t vx_ramp_vel_no_lag(int32_t p, uint32_t t1, int32_t f);
  * than one of 252). Lowering it splits the sweeps again. */
 volatile uint32_t uvm2_sweep_t1_max = 65535;
 
+/* The sweep itself, its rates and length decided (the two entry points below). */
+static int sweep_emit(int32_t vx, int32_t vy, uint32_t t1, const unsigned char *pattern, int fits, int step)
+{
+    /* The position recorded is the one the ramp REALLY travels: with `t1` fixed, the speed
+     * comes out rounded and the distance is not the one asked for. See vx_ramp_dist. */
+    const int dx = vx_ramp_dist(vx, t1, (int32_t)UVM2_Q);
+    const int dy = vx_ramp_dist(vy, t1, (int32_t)UVM2_Q);
+    s_pos_x += dx;
+    s_pos_y += dy;
+    {   /* the frame's bounding box, in device units */
+        const int32_t ux = s_pos_x / (int32_t)UVM2_Q, uy = s_pos_y / (int32_t)UVM2_Q;
+        if (ux < s_box_x0) s_box_x0 = ux;
+        if (ux > s_box_x1) s_box_x1 = ux;
+        if (uy < s_box_y0) s_box_y0 = uy;
+        if (uy > s_box_y1) s_box_y1 = uy;
+    }
+
+    /* Y, WITH ITS REAL WINDOW. `set_y` scales the sampling time with how far it has to go
+     * (hold_between): mux channel 0 is a 10 nF capacitor and the emitter's fixed window — 4
+     * cycles — does not discharge it after a large jump. What is left is residual velocity in
+     * Y, i.e. a slanted line, and all the more so the higher the text sits. Set here,
+     * `y_can_skip` stops the emitter repeating it. */
+    set_y((int)vy, 0);
+
+    /* THE SWEEP'S LAST BYTE IS LOST, so one is sacrificed on purpose.
+     *
+     * The pattern does not start at the same time as the ramp — between the T1CH and the
+     * first write there is the lighting gap — so everything runs a little late and the last
+     * byte starts shifting just as the ramp ends: its dots are painted with the beam already
+     * stopped. On the bench the alphabet was missing F, L and R, which are the sixth and the
+     * twelfth with the sweep cutting every six.
+     *
+     * Lengthening the ramp looked like the cure and it is NOT: it moves the cells and the
+     * edge letters came out overlapping, tried with a tail of 8 counts and with a tail of a
+     * whole step. What DOES work is putting nothing worth losing there: the last byte is a
+     * ZERO and the caller is told one fewer was drawn, so the real last letter always has a
+     * whole cell of ramp behind it. It costs one character per sweep. */
+    unsigned char tail[64];   /* vx_draw_line_sr_seq's cap (MAX in emit.rs) */
+    uint32_t n_emit = (uint32_t)fits;
+    int n_reported = fits;
+    if (fits > 1 && fits < (int)sizeof tail) {
+        for (int i = 0; i < fits; i++) tail[i] = pattern[i];
+        tail[fits - 1] = 0x00;              /* the last cell, blacked out */
+        pattern = tail;
+        n_reported = fits - 1;
+    }
+
+    struct vx_sink sink = s_sink_cache;
+    struct vx_timings k = s_k_cache;
+    vx_draw_line_sr_seq(&sink, vx, vy, t1, &k, pattern, n_emit, (uint32_t)step);
+    uvm2_stats.vectors++;
+    uvm2_stats.ramp_cycles += t1;
+    return n_reported;
+}
+
+/* THE SAME, AT A GIVEN SPEED: `speed` is the DAC's value along the game's X.
+ *
+ * Text is rows, one sweep each, and they have to keep in step. Asked for by distance, each row's
+ * speed is rounded from its own length and its own ends: 49 in one and 50 in the next, and at the
+ * end of a line of 25 letters its dots were half a letter apart (2026-12-18, the Vectrex
+ * emulator). Given the speed, every row has the same, the stage's gain included. Returns the
+ * bytes drawn as above, or 0 if the ramp cannot go that fast. */
+int uvm2_draw_sweep_sr_speed(int speed, const unsigned char *pattern, int n, int step)
+{
+    int vx = speed, vy = 0;
+    if (n < 1 || step < 1) return 0;
+    ROTATE(vx, vy);
+    if (STAGE_ANY()) stage_rel(&vx, &vy);          /* a gain is a gain, of a length or of a rate */
+    if (vx > 126 || vx < -126 || vy > 126 || vy < -126) return 0;
+    uint32_t most = (uvm2_sweep_t1_max > 65535u ? 65535u : uvm2_sweep_t1_max) / (uint32_t)step;
+    if (most < 1) most = 1;
+    const int fits = (uint32_t)n > most ? (int)most : n;
+    return sweep_emit(vx, vy, (uint32_t)fits * (uint32_t)step, pattern, fits, step);
+}
+
 int uvm2_draw_sweep_sr(int dx, int dy, const unsigned char *pattern, int n, int step)
 {
     /* 65535 AND NOT 255: T1 IS 16-BIT AND THE CLIPPING WAS OURS.
@@ -2950,56 +3032,7 @@ int uvm2_draw_sweep_sr(int dx, int dy, const unsigned char *pattern, int n, int 
         fits -= fits / 4 + 1;      /* the speed does not reach: fewer characters per sweep */
     }
 
-    /* The position recorded is the one the ramp REALLY travels: with `t1` fixed, the speed
-     * comes out rounded and the distance is not the one asked for. See vx_ramp_dist. */
-    dx = vx_ramp_dist(vx, t1, (int32_t)UVM2_Q);
-    dy = vx_ramp_dist(vy, t1, (int32_t)UVM2_Q);
-    s_pos_x += dx;
-    s_pos_y += dy;
-    {   /* the frame's bounding box, in device units */
-        const int32_t ux = s_pos_x / (int32_t)UVM2_Q, uy = s_pos_y / (int32_t)UVM2_Q;
-        if (ux < s_box_x0) s_box_x0 = ux;
-        if (ux > s_box_x1) s_box_x1 = ux;
-        if (uy < s_box_y0) s_box_y0 = uy;
-        if (uy > s_box_y1) s_box_y1 = uy;
-    }
-
-    /* Y, WITH ITS REAL WINDOW. `set_y` scales the sampling time with how far it has to go
-     * (hold_between): mux channel 0 is a 10 nF capacitor and the emitter's fixed window — 4
-     * cycles — does not discharge it after a large jump. What is left is residual velocity in
-     * Y, i.e. a slanted line, and all the more so the higher the text sits. Set here,
-     * `y_can_skip` stops the emitter repeating it. */
-    set_y((int)vy, 0);
-
-    /* THE SWEEP'S LAST BYTE IS LOST, so one is sacrificed on purpose.
-     *
-     * The pattern does not start at the same time as the ramp — between the T1CH and the
-     * first write there is the lighting gap — so everything runs a little late and the last
-     * byte starts shifting just as the ramp ends: its dots are painted with the beam already
-     * stopped. On the bench the alphabet was missing F, L and R, which are the sixth and the
-     * twelfth with the sweep cutting every six.
-     *
-     * Lengthening the ramp looked like the cure and it is NOT: it moves the cells and the
-     * edge letters came out overlapping, tried with a tail of 8 counts and with a tail of a
-     * whole step. What DOES work is putting nothing worth losing there: the last byte is a
-     * ZERO and the caller is told one fewer was drawn, so the real last letter always has a
-     * whole cell of ramp behind it. It costs one character per sweep. */
-    unsigned char tail[64];   /* vx_draw_line_sr_seq's cap (MAX in emit.rs) */
-    uint32_t n_emit = (uint32_t)fits;
-    int n_reported = fits;
-    if (fits > 1 && fits < (int)sizeof tail) {
-        for (int i = 0; i < fits; i++) tail[i] = pattern[i];
-        tail[fits - 1] = 0x00;              /* the last cell, blacked out */
-        pattern = tail;
-        n_reported = fits - 1;
-    }
-
-    struct vx_sink sink = s_sink_cache;
-    struct vx_timings k = s_k_cache;
-    vx_draw_line_sr_seq(&sink, vx, vy, t1, &k, pattern, n_emit, (uint32_t)step);
-    uvm2_stats.vectors++;
-    uvm2_stats.ramp_cycles += t1;
-    return n_reported;
+    return sweep_emit(vx, vy, t1, pattern, fits, step);
 }
 
 /* ── THERE WAS A "RATE LAYER" HERE (uvm2_draw_rate / uvm2_draw_raw), AND IT WAS A MISTAKE ──
@@ -3529,13 +3562,18 @@ static uint32_t s_drawn;                  /* cycles of the list being closed, be
 static uint32_t s_redraw_us;              /* spent redrawing since the last picture */
 static uint32_t s_work_us;                /* the program's own time, the last period */
 static uint32_t s_work_from;              /* when the program got the core back */
+static int      s_keep;                   /* uvm2_redraw_keep */
+static int      s_drawing;                /* a list is on the bus */
+static uint32_t s_shown_us;               /* when the last drawing was due */
 static uint32_t period_us(void) { return (uvm2_pacer_cycles * 2u) / 3u; }
 
 static uint32_t draw_list(uint32_t buf, uint32_t n)
 {
     const uint32_t t0 = uvm2_now_us();
     uvm2_color_exec = colors_of(buf);
+    s_drawing = 1;
     const uint32_t cycles = uvm2_exec(s_cmds[buf], n);
+    s_drawing = 0;
     s_list_us = uvm2_now_us() - t0;
     /* a list too short says nothing of the speed (uvm2_core1.c, filler_cap_measure) */
     if (cycles >= UVM2_BUS_HZ / UVM2_REDRAW_HZ / 4u) { s_pass_us = s_list_us; s_pass_cycles = cycles; }
@@ -3552,6 +3590,26 @@ void uvm2_redraw_poll(void)
     s_redraw_us += uvm2_now_us() - t0;
     uvm2_stats.replays++;
 }
+/* A LONG WAIT THAT IS NOT THE PROGRAM'S: installing, the card takes tens of milliseconds at a time
+ * and the tube was dark meanwhile. With this on, uvm2_frame_end only hands its picture over, and
+ * the last one is drawn every period by uvm2_redraw_wait, which the card's driver calls between
+ * its transfers (wifi/src/sdmux.c, sdhost.c). */
+void uvm2_redraw_wait(void)
+{
+    if (!s_keep || s_drawing || !s_last_len) return;
+    const uint32_t now = uvm2_now_us(), late = now - s_shown_us, period = period_us();
+    if (late < period) return;
+    s_shown_us = late < 2u * period ? s_shown_us + period : now;   /* the beat, unless it was lost */
+    (void)draw_list(s_last_buf, s_last_len);
+    uvm2_stats.replays++;
+}
+void uvm2_redraw_keep(int on)
+{
+    s_keep = on;
+    s_parts = 1u;
+    s_end_us = s_shown_us = uvm2_now_us();
+}
+int uvm2_redraw_keeping(void) { return s_keep; }
 /* How many parts the next period has: as many as the refresh asks for and there is time for. The
  * list is taken WITHOUT its padding: padded, it filled the period and never fitted twice. A tenth
  * over is let through: the program a little slower is seen less than the tube at 30 Hz. */
@@ -3568,14 +3626,19 @@ static void plan_redraws(void)
 /* list cycles that the list about to be closed may be padded to */
 static uint32_t one_core_room(void)
 {
-    if (s_parts > 1u) return 0u;                                   /* the clock keeps the pace */
-    const int32_t left_us = (int32_t)(s_end_us + period_us() - uvm2_now_us());
+    if (s_parts > 1u || s_keep) return 0u;                         /* the clock keeps the pace */
+    /* A FIFTIETH SHORT, which the clock waits out: padded to the last microsecond it ended some
+     * tens of them late, picture after picture, and 50 a second were 49.3 (Picnic Panic). */
+    const int32_t left_us = (int32_t)(s_end_us + period_us() - period_us() / 50u - uvm2_now_us());
     if (left_us <= 0) return 0u;                                   /* late: nothing to fill */
     if (!s_pass_us || (uint32_t)left_us > period_us()) return uvm2_pacer_cycles;   /* not measured yet */
     return (uint32_t)((uint64_t)(uint32_t)left_us * s_pass_cycles / s_pass_us);
 }
 #else
 void uvm2_redraw_poll(void) { }           /* core 1 does it, or nobody needs it */
+void uvm2_redraw_wait(void) { }
+void uvm2_redraw_keep(int on) { (void)on; }
+int  uvm2_redraw_keeping(void) { return 0; }
 #endif
 static void frame_filler(void)
 {
@@ -3920,7 +3983,13 @@ void uvm2_frame_end(void)
 #else
     uvm2_color_exec = colors_of(s_buf);
 #ifdef ONE_CORE_DRAWS
-    {
+    if (s_keep) {
+        s_last_buf = s_buf;
+        s_last_len = s_count;
+        s_buf ^= 1u;
+        cycles = s_drawn;
+        uvm2_redraw_wait();
+    } else {
         const uint32_t now = uvm2_now_us();
         s_work_us = now - s_work_from - s_redraw_us;
         s_redraw_us = 0;
@@ -4024,7 +4093,7 @@ void uvm2_frame_end(void)
 #endif
         const uint32_t now = uvm2_now_us();   /* the board's microseconds: uvm2_bus.h */
 #ifdef ONE_CORE_DRAWS
-        if (s_parts > 1u) s_frame_cycles = uvm2_pacer_cycles;      /* kept above */
+        if (s_parts > 1u || s_keep) s_frame_cycles = uvm2_pacer_cycles;      /* kept above */
         else
 #endif
         if (uvm2_pacer_cycles == 0) {

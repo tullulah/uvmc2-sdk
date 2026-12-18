@@ -111,6 +111,10 @@ void uvm2_draw_delta(int dx, int dy);
  * effect; without it they round and behave exactly like the integer ones. */
 void uvm2_draw_delta_q4(int dx_q4, int dy_q4);
 void uvm2_draw_move_abs_q4(int x_q4, int y_q4);
+/* A jump is a whole speed for a time, so it lands on a grid that is coarse when the jump is long:
+ * rows of text at equal distances came out with one wider. With this on, a short ramp in front of
+ * each jump makes up what is missing. It costs some 35 cycles a jump: for the jumps that show. */
+void uvm2_draw_jump_exact(int on);
 void uvm2_draw_move_q4(int dx_q4, int dy_q4);      /* relative jump, 1/16 (SYS_MOVE_Q4) */
 
 /* The same straight line but with blanked sections, in ONE ramp. `gaps` are (start, end)
@@ -124,6 +128,8 @@ void uvm2_draw_delta_patterned(int dx, int dy, const unsigned char *gaps, int n)
  * Returns HOW MANY bytes it drew: the cell is the SR's 8 shifts and cannot be stretched, so
  * if the ramp rate does not reach, fewer characters fit. The caller carries on from there. */
 int uvm2_draw_sweep_sr(int dx, int dy, const unsigned char *pattern, int n, int step);
+/* the same along X at a given speed (the DAC's value): rows of text that must keep in step */
+int uvm2_draw_sweep_sr_speed(int speed, const unsigned char *pattern, int n, int step);
 
 /* Cap on the DURATION of one sweep, in T1 counts: it is set by the leakage of the Y
  * integrator, not by the number of characters. See uvm2_draw.c. */
@@ -142,6 +148,11 @@ extern volatile uint32_t uvm2_pacer_cycles;
  * then while it computes, it draws the last picture again when its time has come, so the tube is
  * lit at even intervals. Nothing on the other boards. Not while a timed access to the bus is on. */
 void uvm2_redraw_poll(void);
+/* ...and for a long wait on the card (installing): between keep(1) and keep(0) a picture is handed
+ * over without being waited for, and the last one is drawn every period by uvm2_redraw_wait. */
+void uvm2_redraw_keep(int on);
+void uvm2_redraw_wait(void);
+int  uvm2_redraw_keeping(void);
 
 /* ── THE DIAGNOSTICS HUD (uvm2_hud.c) ─────────────────────────────────────────────────────
  * The figures stats.py reads over SWD, drawn on the tube over any game, two lines:

@@ -353,7 +353,8 @@ __attribute__((optimize("Os"))) static void reset_poll(void)
      * writes (pitrex/uvm2_bus_pitrex.c says why not DDRB, as below). Core 1 only says so:
      * handing the machine back is the game's core's (uvm2_pitrex_menu_poll, once a frame). */
     extern volatile uint32_t uvm2_pitrex_reset_seen;
-    if (!(uvm2_via_read(UVM2_VIA_IER) & UVM2_PITREX_RESET_MARK)) {
+    extern int uvm2_pitrex_reset_pressed(void);
+    if (uvm2_pitrex_reset_pressed()) {
         uvm2_pitrex_reset_seen = 1u;
         /* set again, so that one press is one notice (it does not stick while the button
          * is still down, and then the next frame notices again: harmless) */

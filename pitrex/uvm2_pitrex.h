@@ -102,6 +102,10 @@ int uvm2_pitrex_report(void);
 /* The bit of the VIA's interrupt-enable register that says "no reset since start-up"
  * (uvm2_bus_pitrex.c, uvm2_bus_halt): CB1's enable. */
 #define UVM2_PITREX_RESET_MARK 0x10u
+/* 1 if the console's reset button has been pressed: the mark is gone, and still gone when it
+ * is read again (uvm2_bus_pitrex.c). The second counts the times it was there after all. */
+int  uvm2_pitrex_reset_pressed(void);
+extern volatile uint32_t uvm2_pitrex_reset_doubted;
 
 /* The PiTrex menu (the loader that started this image, if one did). uvm2_frame_end polls the
  * four buttons of controller 1; a game may also leave by itself. */

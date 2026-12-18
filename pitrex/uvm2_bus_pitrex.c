@@ -473,6 +473,9 @@ uint32_t uvm2_exec(const uint8_t *cmds, uint32_t count)
                        - (int32_t)((period * (uint32_t)uvm2_pitrex_aim_eighths) / 8u);
     uint32_t cycles = 0, stretched = 0, slipped = 0, late_max = 0, ramp_end = 0;
     static uint32_t s_t1_low;
+#if !UVM2_PITREX_GRID
+    uint32_t ramp_ref = 0, ramp_from = 0;               /* when the ramp's T1CH returned; its cycle in the list */
+#endif
     int32_t early = uvm2_pitrex_early_mode;
     if (early < 0 || early > 2) { uvm2_pitrex_early_mode_odd = early; uvm2_pitrex_early_mode_odd_n++; early = UVM2_PITREX_EARLY; }
     uint32_t cpsr = irq_off();
@@ -549,10 +552,11 @@ uint32_t uvm2_exec(const uint8_t *cmds, uint32_t count)
         int32_t off = (int32_t)(seen - due);
         uint32_t moved = 0;
         while (off >  (int32_t)(period / 2u)) { due += period; off -= (int32_t)period; moved++; }
+        const uint32_t late_by = moved * period;
         while (off < -(int32_t)(period / 2u)) { due -= period; off += (int32_t)period; moved++; }
+        const uint32_t reg = (out >> 8) & 0xFu;
+        const uint32_t in_ramp = (int32_t)(ramp_end - cycles) > 0;
         {
-            const uint32_t reg = (out >> 8) & 0xFu;
-            const uint32_t in_ramp = (int32_t)(ramp_end - cycles) > 0;
             if (in_ramp) uvm2_pitrex_ramp_writes[reg]++;
             if (moved) {
                 slipped++; if (moved > late_max) late_max = moved;
@@ -564,8 +568,37 @@ uint32_t uvm2_exec(const uint8_t *cmds, uint32_t count)
         }
         uvm2_pitrex_slip_writes[wanted > write_cycles ? 0 : 1]++;
         ref = due + (uint32_t)(off / (1 << GRID_TRIM_SHIFT));
+        /* A LATE WRITE INSIDE A RAMP IS LATE ALONE. Timer 1 runs on whatever we do, so the writes
+         * after it belong where the list put them, not behind the late one: counted from it, each
+         * slip moved the rest of the ramp by a cycle, and they added up. One sweep draws a whole
+         * row of text, a write every 18 cycles: the five rows of a line, each with slips of its
+         * own, came apart towards its end, the first letters good and the last ones not readable
+         * (Aklabeth in the Vectrex emulator, a Zero 1, 2026-12-18; the same picture came out of
+         * the list simulated with one write in ten late). Not T1CH: the ramp starts when it lands. */
+        if (late_by && in_ramp && reg != 0x5u) ref -= late_by;
 #else
         ref = seen;
+        /* A LATE WRITE INSIDE A RAMP IS LATE ALONE. Timer 1 runs on whatever we do, so the writes
+         * after it belong where the list put them, not behind the late one: counted from it, each
+         * slip moved the rest of the ramp by a cycle, and they added up. One sweep draws a whole
+         * row of text, a write every 18 cycles: the five rows of a line, each with slips of its
+         * own, came apart towards its end, the first letters good and the last ones not readable
+         * (Aklabeth in the Vectrex emulator, a Zero 1, 2026-12-18; the same picture came out of
+         * the list simulated with one write in ten late). So within a ramp the time is counted
+         * from the T1CH that opened it. */
+        {
+            const uint32_t reg = (out >> 8) & 0xFu;
+            if (reg == 0x4u) s_t1_low = out & 0xFFu;
+            else if (reg == 0x5u) {
+                ramp_end = cycles + (((out & 0xFFu) << 8) | s_t1_low) + 2u;
+                ramp_ref = seen; ramp_from = cycles;
+            } else if ((int32_t)(ramp_end - cycles) > 0) {
+                int32_t off = (int32_t)(seen - ramp_ref - cpu_cycles(cycles - ramp_from));
+                uint32_t moved = 0;
+                while (off > (int32_t)(period / 2u)) { off -= (int32_t)period; moved++; }
+                if (moved) { ref -= moved * period; slipped++; if (moved > late_max) late_max = moved; }
+            }
+        }
 #endif
     }
     /* the last command's own wait: nothing follows it in this list */
@@ -635,4 +668,25 @@ uint8_t uvm2_via_read(uint32_t reg)
         }
     }
     return v;
+}
+
+/* THE RESET BUTTON, NOT ONE BAD READ. The reads above can come back wrong, and a single one
+ * that lost the mark sent a program to the menu with nobody at the button (the suspected cause
+ * of the emulator leaving by itself after four seconds, 2026-12-18: no fault kept, no buttons
+ * down). A real reset clears the bit for good, as nothing but the start-up (and core 1, once
+ * it has said so) writes it: so it is read again, apart in time, and one read that finds the
+ * mark is proof that there was no reset. */
+#define RESET_CONFIRM_READS 5u
+#define RESET_CONFIRM_US    100u
+volatile uint32_t uvm2_pitrex_reset_doubted;
+
+int uvm2_pitrex_reset_pressed(void)
+{
+    if (uvm2_via_read(UVM2_VIA_IER) & UVM2_PITREX_RESET_MARK) return 0;
+    for (uint32_t i = 0; i < RESET_CONFIRM_READS; i++) {
+        const uint32_t t0 = uvm2_now_us();
+        while ((uint32_t)(uvm2_now_us() - t0) < RESET_CONFIRM_US) { }
+        if (uvm2_via_read(UVM2_VIA_IER) & UVM2_PITREX_RESET_MARK) { uvm2_pitrex_reset_doubted++; return 0; }
+    }
+    return 1;
 }
