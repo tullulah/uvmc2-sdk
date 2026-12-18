@@ -471,7 +471,8 @@ void uvm2_pitrex_tidy_card(void)
         do r = f_readdir(&dir, &info);
         while (r == FR_OK && info.fname[0] && (info.fattrib & AM_DIR));
         f_closedir(&dir);
-        if (r != FR_OK) break;
+        if (r == FR_NO_FILE) info.fname[0] = 0;                 /* the end too, after a removed entry */
+        else if (r != FR_OK) break;
         if (!info.fname[0]) { f_unlink("/.conf"); break; }      /* (not empty: it stays) */
         under("/.conf/", info.fname, from, sizeof from);
         if (info.fname[0] == '.') {                             /* what a Mac leaves beside a file */
