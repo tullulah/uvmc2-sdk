@@ -20,13 +20,51 @@
 unsigned char uvm2_sd_sector[520];
 int uvm2_sd_error = UVM2_SD_OK;
 
-/* THE GAMES' OWN FILES ARE IN gamedata/ (hardware/pitrex/prune_card.py lays the card out that
- * way: games/ for the programs, gamedata/ for what they read, roms/ for the romsets and the
- * cartridges). A game asks for its folder by its own name — Hidden Zoo for "HZOO/...", as it
- * does on the cartridges, where it is at the top. So a relative path that is not on the card
- * is looked for again under gamedata/. Reading only: what a game writes goes where it says. */
-#define GAMES_DIR "gamedata/"
+/* WHERE A PATH IS ON A PITREX'S CARD. A game says "HZOO/intro.pcm" or "mgs/save.dat", as on the
+ * cartridges, where its folder is at the top. Here the top is the card's, and what belongs to the
+ * games is in gamedata/ (hidden: uvm2_pitrex_tidy_card), both what they read and WHAT THEY WRITE:
+ * until 2026-12-18 only reading looked there, and every game that saved something left its folder
+ * at the top. So, for a path with no leading '/':
+ *
+ *   - the card's own folders (SYSTEM) are at the top, whatever folder the program is in;
+ *   - anything else is written to gamedata/, and read from there first; not there, from where
+ *     the path says (an older card's top).
+ *   - a program started in a folder of its own (uvm2_pitrex_main.c, PITREX_GAME_DIR) writes
+ *     there: that folder is already in gamedata/.
+ *
+ * A path that starts with '/' is taken as it is. */
+#define GAMES_DIR "/gamedata/"
 #define GAMES_PATH_MAX 128
+static const char *const SYSTEM[] = { "config", ".conf", "logs", "gamedata", "roms", ".roms", "games",
+    "piZero1", "piZero2", "wifi", ".uvp", "vectrex" };
+
+int uvm2_pitrex_own_folder;             /* 1 = the program was started in its own folder */
+
+static int same_letters(const char *a, const char *b, size_t n)      /* FAT's names have no case */
+{
+    for (size_t i = 0; i < n; i++) {
+        const char x = (a[i] >= 'A' && a[i] <= 'Z') ? (char)(a[i] + 32) : a[i];
+        const char y = (b[i] >= 'A' && b[i] <= 'Z') ? (char)(b[i] + 32) : b[i];
+        if (x != y) return 0;
+    }
+    return 1;
+}
+static int is_system(const char *path)
+{
+    size_t n = 0;
+    while (path[n] && path[n] != '/') n++;
+    for (size_t i = 0; i < sizeof SYSTEM / sizeof SYSTEM[0]; i++)
+        if (strlen(SYSTEM[i]) == n && same_letters(path, SYSTEM[i], n)) return 1;
+    return 0;
+}
+static const char *under(const char *folder, const char *path, char *buf, size_t max)
+{
+    const size_t n = strlen(folder);
+    if (n + strlen(path) >= max) return path;
+    memcpy(buf, folder, n);
+    strcpy(buf + n, path);
+    return buf;
+}
 
 /* Whether a path is on the card. "" is the top, which always is; a folder may come with its
  * trailing '/' (the card-wide search, uvm2_romzip.c's scan, opens "kuroishi/"), which f_stat
@@ -45,14 +83,21 @@ static int on_card(const char *path)
     return n == 0 || f_stat(bare, &info) == FR_OK;
 }
 
+/* Where to read it from. */
 static const char *in_games(const char *path, char *buf, size_t max)
 {
-    const size_t n = sizeof GAMES_DIR - 1u;
-    if (!path || path[0] == '/' || on_card(path)) return path;
-    if (n + strlen(path) >= max) return path;
-    memcpy(buf, GAMES_DIR, n);
-    strcpy(buf + n, path);
-    return on_card(buf) ? buf : path;
+    if (!path || path[0] == 0 || path[0] == '/') return path;
+    if (is_system(path)) return under("/", path, buf, max);
+    if (uvm2_pitrex_own_folder && on_card(path)) return path;
+    const char *there = under(GAMES_DIR, path, buf, max);
+    return on_card(there) ? there : path;
+}
+/* Where to write it. */
+static const char *own_place(const char *path, char *buf, size_t max)
+{
+    if (!path || path[0] == 0 || path[0] == '/') return path;
+    if (is_system(path)) return under("/", path, buf, max);
+    return uvm2_pitrex_own_folder ? path : under(GAMES_DIR, path, buf, max);
 }
 
 int uvm2_sd_init(void) { return 1; }      /* mounted by the kernel before main() */
@@ -101,7 +146,7 @@ uint32_t uvm2_sd_read_rom(const char *name, unsigned char *dst, uint32_t max)
 /* Create every folder on the way to `path`. An existing one is not an error. */
 static void make_folders(const char *path)
 {
-    char dir[64];
+    char dir[GAMES_PATH_MAX];
     for (uint32_t i = 0; path[i] && i < sizeof dir - 1; i++) {
         if (path[i] == '/' && i > 0) {
             memcpy(dir, path, i);
@@ -132,6 +177,8 @@ static void pad_sector(const unsigned char *data, uint32_t n)
 
 int uvm2_sd_create(const char *path, const unsigned char *data, uint32_t n)
 {
+    char where[GAMES_PATH_MAX];
+    path = own_place(path, where, sizeof where);
     make_folders(path);
     pad_sector(data, n);
     return write_file(path, uvm2_sd_sector, CONFIG_BYTES, FA_WRITE | FA_CREATE_ALWAYS);
@@ -140,6 +187,8 @@ int uvm2_sd_create(const char *path, const unsigned char *data, uint32_t n)
 int uvm2_sd_overwrite(const char *path, const unsigned char *data, uint32_t n)
 {
     FILINFO info;
+    char where[GAMES_PATH_MAX];
+    path = own_place(path, where, sizeof where);
     /* The caller tells these two apart from a card that failed: they mean "create it". */
     if (f_stat(path, &info) != FR_OK)  { uvm2_sd_error = UVM2_SD_MISSING; return 0; }
     if (info.fsize < CONFIG_BYTES)     { uvm2_sd_error = UVM2_SD_TOO_BIG; return 0; }
@@ -152,12 +201,16 @@ int uvm2_sd_overwrite(const char *path, const unsigned char *data, uint32_t n)
 
 int uvm2_sd_write(const char *path, const unsigned char *data, uint32_t n)
 {
+    char where[GAMES_PATH_MAX];
+    path = own_place(path, where, sizeof where);
     make_folders(path);
     return write_file(path, data, n, FA_WRITE | FA_CREATE_ALWAYS);
 }
 
 int uvm2_sd_remove(const char *path)
 {
+    char where[GAMES_PATH_MAX];
+    path = in_games(path, where, sizeof where);
     return f_unlink(path) == FR_OK;
 }
 
@@ -166,6 +219,8 @@ static FIL s_stream;
 static int s_streaming;
 int uvm2_sd_stream_open(const char *path)
 {
+    char where[GAMES_PATH_MAX];
+    path = own_place(path, where, sizeof where);
     if (s_streaming) { f_close(&s_stream); s_streaming = 0; }
     make_folders(path);
     if (f_open(&s_stream, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return 0;
@@ -382,12 +437,60 @@ int uvm2_sd_dir_next(uvm2_sd_dir *d, char *name, uint32_t max, uint32_t *size)
     if (!dir || max == 0) return UVM2_SD_DIR_END;
     for (;;) {
         if (f_readdir(dir, &info) != FR_OK || info.fname[0] == 0) return UVM2_SD_DIR_END;
-        /* Hidden, system and dot names are skipped, as on the cartridges. */
-        if (info.fname[0] == '.' || (info.fattrib & (AM_HID | AM_SYS))) continue;
+        /* Hidden, system and dot names are skipped, as on the cartridges; but gamedata/, which
+         * is hidden from a computer and not from the games: the card-wide search goes in. */
+        if (info.fname[0] == '.') continue;
+        if ((info.fattrib & (AM_HID | AM_SYS)) && strcmp(info.fname, "gamedata") != 0) continue;
         strncpy(name, info.fname, max - 1u);
         name[max - 1u] = 0;
         if (size) *size = (info.fattrib & AM_DIR) ? 0u : (uint32_t)info.fsize;
         d->count++;
         return (info.fattrib & AM_DIR) ? UVM2_SD_DIR_FOLDER : UVM2_SD_DIR_FILE;
     }
+}
+
+/* ── THE CARD PUT IN ORDER (uvm2_pitrex_tidy_card, called by the resident menu as it starts) ──
+ *
+ * .conf/ -> config/: every file of the older settings folder, over one of the same name in
+ * config/ if there is one. A file in .conf/ is always the newer of the two: this empties the
+ * folder at every start, so what is in it was written after, by a program from before this.
+ * THE FOLDERS THE SDK'S GAMES LEFT AT THE TOP go into gamedata/, where every one of them looks
+ * when its folder is not at the top, also the ones built before this. One that is in both stays.
+ * gamedata/ gets FAT's hidden attribute, so that a computer shows its owner the folders that
+ * are theirs. f_chmod is weak: a baremetal library built without it leaves the folder visible. */
+FRESULT f_chmod(const TCHAR *path, BYTE attr, BYTE mask) __attribute__((weak));
+void uvm2_pitrex_tidy_card(void)
+{
+    static DIR dir;                     /* each holds a sector: not on the start-up stack */
+    FILINFO info;
+    char from[GAMES_PATH_MAX], to[GAMES_PATH_MAX];
+    /* one file per pass: a folder is not read on while its entries are taken out of it */
+    for (int pass = 0; pass < 1000; pass++) {
+        FRESULT r;
+        if (f_opendir(&dir, "/.conf") != FR_OK) break;
+        do r = f_readdir(&dir, &info);
+        while (r == FR_OK && info.fname[0] && (info.fattrib & AM_DIR));
+        f_closedir(&dir);
+        if (r != FR_OK) break;
+        if (!info.fname[0]) { f_unlink("/.conf"); break; }      /* (not empty: it stays) */
+        under("/.conf/", info.fname, from, sizeof from);
+        if (info.fname[0] == '.') {                             /* what a Mac leaves beside a file */
+            if (f_unlink(from) != FR_OK) break;
+            continue;
+        }
+        under("/config/", info.fname, to, sizeof to);
+        if (from[0] != '/' || to[0] != '/') break;              /* a name that does not fit */
+        f_mkdir("/config");
+        f_unlink(to);
+        if (f_rename(from, to) != FR_OK) break;
+    }
+    static const char *const LEFT[] = { "MGS", "HZOO", "PICNIC", "BADAPPLE", "doom" };
+    for (size_t i = 0; i < sizeof LEFT / sizeof LEFT[0]; i++) {
+        under("/", LEFT[i], from, sizeof from);
+        if (f_stat(from, &info) != FR_OK || !(info.fattrib & AM_DIR)) continue;
+        f_mkdir("/gamedata");
+        f_rename(from, under(GAMES_DIR, LEFT[i], to, sizeof to));
+    }
+    if (f_chmod && f_stat("/gamedata", &info) == FR_OK && !(info.fattrib & AM_HID))
+        f_chmod("/gamedata", AM_HID, AM_HID);
 }

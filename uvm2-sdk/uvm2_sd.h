@@ -21,7 +21,12 @@
  *
  * The visible names from before, config/ and roms/, are still READ when the hidden one does
  * not have the file, so a card set up for an older SDK keeps its settings and its romsets.
- * They are never written: anything saved goes to .conf/, created on the first save. */
+ * They are never written: anything saved goes to .conf/, created on the first save.
+ *
+ * ON A PITREX the settings are in config/, the only folder for them: its menu reads a list, not
+ * the card, so there is nothing to hide from it, and the owner's own files (wifi.cfg) were
+ * there already. .conf/ is the older card's there, read when config/ does not have the file;
+ * the menu moves what it finds in it to config/ (uvm2_pitrex_tidy_card). */
 /* FROM THE CARD'S TOP FOLDER on a PiTrex: a program there may change folder (a port of the
  * baremetal tree's starts in its own games/<name>/, uvm2_pitrex_main.c), and the settings, the
  * romsets and the reports are the card's, not the game's. Its FatFs takes "/" as the top. */
@@ -30,8 +35,13 @@
 #else
 #define UVM2_SD_ROOT      ""
 #endif
+#ifdef UVM2_PITREX
+#define UVM2_SD_CONF      UVM2_SD_ROOT "config/"
+#define UVM2_SD_CONF_OLD  UVM2_SD_ROOT ".conf/"
+#else
 #define UVM2_SD_CONF      UVM2_SD_ROOT ".conf/"
 #define UVM2_SD_CONF_OLD  UVM2_SD_ROOT "config/"
+#endif
 #define UVM2_SD_ROMS      UVM2_SD_ROOT ".roms/"
 #define UVM2_SD_ROMS_OLD  UVM2_SD_ROOT "roms/"
 

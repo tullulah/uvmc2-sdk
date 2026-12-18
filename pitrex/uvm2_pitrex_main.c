@@ -690,7 +690,11 @@ static void game_folder(void)
 {
 #ifdef UVM2_PITREX_GAME_DIR
     FILINFO info;
-    if (f_stat(UVM2_PITREX_GAME_DIR, &info) == FR_OK && (info.fattrib & AM_DIR)) f_chdir(UVM2_PITREX_GAME_DIR);
+    if (f_stat(UVM2_PITREX_GAME_DIR, &info) == FR_OK && (info.fattrib & AM_DIR)
+        && f_chdir(UVM2_PITREX_GAME_DIR) == FR_OK) {
+        extern int uvm2_pitrex_own_folder;      /* uvm2_sd_pitrex.c: what it writes goes there */
+        uvm2_pitrex_own_folder = 1;
+    }
 #endif
 }
 
