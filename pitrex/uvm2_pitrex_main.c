@@ -396,6 +396,12 @@ void uvm2_pitrex_reboot(void)
     for (;;) { }
 }
 
+/* A PROGRAM'S LAST WORD before the menu takes the machine back (both ways: the four buttons and
+ * the reset button). Weak and empty: a program that borrowed something the menu needs gives it
+ * back here -- the WiFi programs, the card's own controller (the menu could not read vmmenu.ini
+ * after them: "ERROR! 1", Zero 1 2026-12-18). Before the report, which is written to the card. */
+__attribute__((weak)) void uvm2_pitrex_leaving(void) { }
+
 void uvm2_pitrex_to_menu(void)
 {
     if (!uvm2_pitrex_has_menu()) { uvm2_pitrex_to_menu_refused = UVM2_TO_MENU_NO_MENU; return; }
@@ -410,6 +416,7 @@ void uvm2_pitrex_to_menu(void)
         if ((uintptr_t)st->loader < (uintptr_t)__end__) { uvm2_pitrex_to_menu_refused = UVM2_TO_MENU_IS_MENU; return; }
     }
     if (!uvm2_pitrex_park_core1()) { uvm2_pitrex_to_menu_refused = UVM2_TO_MENU_CORE1; return; }   /* the loader takes the bus */
+    uvm2_pitrex_leaving();
     uvm2_pitrex_report();                              /* how the program was doing when it was left */
     {
         static const char name[] = UVM2_PITREX_NAME;
@@ -443,6 +450,7 @@ static void reset_to_menu(void)
     do {
         uvm2_via_write(UVM2_VIA_DDRA, 0xFFu);
     } while (uvm2_via_read(UVM2_VIA_DDRA) != 0xFFu && (uint32_t)(uvm2_now_us() - t0) < RESET_RELEASE_US);
+    uvm2_pitrex_leaving();
     uvm2_pitrex_report();
     st->loader();
 }

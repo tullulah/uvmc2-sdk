@@ -100,6 +100,7 @@ int uvm2_pitrex_report(void);
  * four buttons of controller 1; a game may also leave by itself. */
 int  uvm2_pitrex_has_menu(void);
 void uvm2_pitrex_to_menu(void);
+void uvm2_pitrex_leaving(void);       /* weak: called just before the menu takes over (give back what was borrowed) */
 /* It does not return when it works. When it does return, why: */
 #define UVM2_TO_MENU_NO_MENU 1    /* the card's kernel is this program: there is no menu */
 #define UVM2_TO_MENU_IS_MENU 2    /* this program is the menu */

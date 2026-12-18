@@ -461,9 +461,13 @@ static void mux_sample(uint8_t channel, uint32_t delay)
  * one cannot change the brightness, and leaving them alone changes nothing already
  * measured. */
 /* uvm2_draw_reset, the SR dialect: 1 = the zero reference's channel is closed BEFORE the DAC
- * moves on (see there). On by default where a write can land a cycle late: the PiTrex. */
+ * moves on (see there). On by default where a write can land a cycle late: the PiTrex.
+ * BUT NOT ON THE FIRST PI ZERO: there it broke every letter (strokes bent where a glyph
+ * re-zeroes; the menu, built before 9a8e5f3, drew right on the same card). Found on the console
+ * 2026-12-18 by bisecting the SDK and then each of 9a8e5f3's two switches: latch_drop 0 still
+ * broken, close_first 0 clean. The Zero 2's measurement that chose 1 stands for the Zero 2. */
 #ifndef UVM2_ZERO_CLOSE_FIRST
-#  ifdef UVM2_PITREX
+#  if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
 #    define UVM2_ZERO_CLOSE_FIRST 1
 #  else
 #    define UVM2_ZERO_CLOSE_FIRST 0
