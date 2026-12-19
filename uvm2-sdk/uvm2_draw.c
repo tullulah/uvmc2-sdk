@@ -5171,7 +5171,14 @@ volatile int uvm2_bent_joins = 1;
  * up by itself, or after a stop, right on its mark. So Y is written past its value by what will be
  * left, and the model takes what the hold really gets. 0: as before. The UVMC2 asks for the same. */
 volatile float uvm2_bent_left = 3.2f;
-#define BENT_TOL   0.5f             /* units: half the smallest step a coordinate has */
+/* uvm2_bent_tol: units a flat segment may leave its chord by. It was 0.5, half the smallest step a
+ * coordinate has: the top of a dome 15 to 20 units across its half came out as straight lines of ~8
+ * units, a corner at each join (ABISAL's jellyfish). By camera on the UVMC2 (serpentina's semis(),
+ * five sizes, eight tilts, 2026-12-19): 0.12 round; 0.06 no better; slowing the beam instead leaves
+ * the corners. It costs Bad Apple 7% more beam over the film: 16 of 6414 frames past 20 ms on the
+ * PiTrex (4 before), 1 on the UVMC2 (none). */
+volatile float uvm2_bent_tol = 0.12f;
+#define BENT_TOL uvm2_bent_tol
 #define BENT_XMAX  110.f            /* codes: X's velocity with room for the offset and the carry */
 #define BENT_STEEP 4.f              /* |dx/dy| a by-height segment starts at: ~14 degrees off horizontal */
 /* uvm2_bent_steep_max: |dx/dy| a by-height segment carries on to (16: Y's code still ~7 with X at

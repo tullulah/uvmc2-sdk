@@ -270,6 +270,7 @@ int  uvm2_bz_draw(void);
 int  uvm2_draw_spline(const float *x, const float *y, int n);
 extern volatile int uvm2_bent_off_y;   /* Y's DAC offset for uvm2_draw_bent, hundredths of a code */
 extern volatile int uvm2_bent_smooth;   /* 1: the points as samples of a smooth path (Catmull-Rom), not a polyline */
+extern volatile float uvm2_bent_tol;   /* units a flat stretch of a curve may leave its one straight line by (0.12) */
 extern volatile int uvm2_bent_speed_z;   /* 1: Z per run of segments by its speed, set at stops */
 extern volatile int uvm2_bent_end_dim;   /* % of Z kept while a segment's ramp has stopped (100: unchanged) */
 extern volatile uint32_t uvm2_bent_min_gap;   /* least gap per write in uvm2_draw_bent (1 = the PiTrex's 2 cycles) */
