@@ -495,3 +495,70 @@ void uvm2_pitrex_tidy_card(void)
     if (f_chmod && f_stat("/gamedata", &info) == FR_OK && !(info.fattrib & AM_HID))
         f_chmod("/gamedata", AM_HID, AM_HID);
 }
+
+/* ── EACH BOARD ITS OWN CALIBRATION (uvm2_pitrex_board_settings, called by the resident menu) ──
+ *
+ * One card serves both Pis and the programs of both read config/uvm2.cfg, but the zero reference
+ * does not mean the same on the two (uvm2_zero_close_first): a card calibrated on a first Zero,
+ * zero 86, drew everything bent on a Zero 2, which wants some 9 (2026-12-19). config/board says
+ * whose the file is. On the other board it is put aside as config/uvm2.<board>.cfg and that
+ * board's own brought back; the first time there is none, and it starts as a copy with the
+ * board's own zero. Done here and not in uvm2_config.c so that the programs already built gain it
+ * too: the menu always runs before them. Returns 1 if the file in force has changed. */
+#define BOARD_FILE  "/config/board"
+#define SHARED_CFG  "/config/uvm2.cfg"
+#if defined(__ARM_ARCH) && __ARM_ARCH >= 7
+#define BOARD_MINE  "zero2"
+#define BOARD_OTHER "zero1"
+#else
+#define BOARD_MINE  "zero1"
+#define BOARD_OTHER "zero2"
+#endif
+
+static uint32_t small_file(const char *path, char *to, uint32_t max)     /* 0: not there */
+{
+    static FIL f;
+    UINT n = 0;
+    if (f_open(&f, path, FA_READ) != FR_OK) return 0;
+    if (f_read(&f, to, max - 1u, &n) != FR_OK) n = 0;
+    f_close(&f);
+    to[n] = 0;
+    return n;
+}
+
+extern const int32_t uvm2_zero_factory;      /* uvm2_draw.c */
+int uvm2_pitrex_board_settings(void)
+{
+    static char was[CONFIG_BYTES + 1u], now[CONFIG_BYTES + 1u];
+    FILINFO info;
+    const uint32_t known = small_file(BOARD_FILE, was, sizeof was);
+    if (known && !strncmp(was, BOARD_MINE, sizeof BOARD_MINE - 1u)) return 0;
+    int changed = 0;
+    if (known && f_stat(SHARED_CFG, &info) == FR_OK) {
+        uint32_t n = small_file(SHARED_CFG, was, sizeof was), out = 0;
+        if (!n) return 0;                                     /* it is there and does not read: nothing is touched */
+        f_unlink("/config/uvm2." BOARD_OTHER ".cfg");
+        if (f_rename(SHARED_CFG, "/config/uvm2." BOARD_OTHER ".cfg") != FR_OK) return 0;
+        changed = 1;
+        if (f_stat("/config/uvm2." BOARD_MINE ".cfg", &info) != FR_OK) {
+            /* line by line, but the zero; room is kept for this board's */
+            for (const char *p = was; *p; ) {
+                const char *e = p;
+                while (*e && *e != '\n') e++;
+                const uint32_t len = (uint32_t)(e - p);
+                if (strncmp(p, "zero ", 5) && len && out + len + 1u < CONFIG_BYTES - 16u) {
+                    memcpy(now + out, p, len);
+                    out += len;
+                    now[out++] = '\n';
+                }
+                p = *e ? e + 1 : e;
+            }
+            out += (uint32_t)snprintf(now + out, sizeof now - out, "zero %ld\n", (long)uvm2_zero_factory);
+            uvm2_sd_create(SHARED_CFG, (const unsigned char *)now, out);
+        }
+    }
+    if (f_stat("/config/uvm2." BOARD_MINE ".cfg", &info) == FR_OK && f_stat(SHARED_CFG, &info) != FR_OK)
+        changed |= f_rename("/config/uvm2." BOARD_MINE ".cfg", SHARED_CFG) == FR_OK;
+    uvm2_sd_write(BOARD_FILE, (const unsigned char *)BOARD_MINE "\n", sizeof BOARD_MINE);
+    return changed;
+}

@@ -538,8 +538,14 @@ static void zero_ref_plan(int32_t offset, int32_t *settle, int32_t *then, int32_
             const int32_t below = 1024 - above;                             /* n + 1 - wide, then n + 1 */
             const int32_t d_above = frac > above ? frac - above : above - frac;
             const int32_t d_below = frac > below ? frac - below : below - frac;
+            /* NEVER UP ACROSS ZERO WITH THE CHANNEL OPEN. Settled on a negative step and then
+             * exposed to 0 or more, the whole picture came out bent and moved: offsets 2, 5, 6
+             * and 11 on a Zero 2 (2026-12-19), every time, with 4, 7, 8, 9, 14 and 20 clean, and
+             * 5 and 11 clean too without the step (uvm2_zero_fraction 0). Down across zero is
+             * fine (0, 4, 7 do it). WHY is not known; the next nearest way is taken. */
+            const int up_across = n + 1 - wide < 0 && n + 1 >= 0;
             if (d_above < best) { best = d_above; *settle = n + wide;     *then = n;     *cycles = ZERO_REF_FIRST_EXPOSURE + i; }
-            if (d_below < best) { best = d_below; *settle = n + 1 - wide; *then = n + 1; *cycles = ZERO_REF_FIRST_EXPOSURE + i; }
+            if (d_below < best && !up_across) { best = d_below; *settle = n + 1 - wide; *then = n + 1; *cycles = ZERO_REF_FIRST_EXPOSURE + i; }
         }
     }
 }
@@ -1968,9 +1974,17 @@ volatile int32_t uvm2_frame_filler = UVM2_FRAME_FILLER;
  * for its text (`calibrationValue16`); for long strokes it uses 0x56 (86). It used
  * to be 7, i.e. practically the BIOS's 0, which was already written down as wrong. It is
  * calibrated per console — that is what the wizard is for. */
-#define UVM2_ZERO_OFFSET 0x23
+#  if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
+/* The Zero 2's own: 35 already tilts its small text and 86 breaks it, 2 and 5 tilt
+ * the menu's lists a little the other way, 6, 9 and 11 are straight (2026-12-19; 9 was that
+ * console's calibration on 2026-12-07). */
+#    define UVM2_ZERO_OFFSET 9
+#  else
+#    define UVM2_ZERO_OFFSET 0x23
+#  endif
 #endif
 volatile int32_t uvm2_zero_offset = UVM2_ZERO_OFFSET;
+const int32_t uvm2_zero_factory = UVM2_ZERO_OFFSET;   /* what it was built with, whatever a card said since */
 volatile int32_t uvm2_y_mux_e = 4;
 volatile int32_t uvm2_keep_lit  = 0;
 /* A game can fix it (-DUVM2_BLANK_SETTLE_E=N) after sweeping it on its own console. */
