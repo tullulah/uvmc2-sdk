@@ -5168,8 +5168,16 @@ volatile float uvm2_bent_tail = 2.9f;
  * 2026-12-19): a zigzag drawn leftwards, up then down with X negative, fell ~4 units a tooth with
  * the negative join running and came back level with it stopped; drawn rightwards it was level
  * either way. Why is open. The UVMC2 had kept 2, as its figures closed: the same zigzag falls
- * there, by 60 units in three teeth (serpentina's parts(), sn_side -4, the same day): 1 too. */
+ * there, by 60 units in three teeth (serpentina's parts(), sn_side -4, the same day): 1 too.
+ * The Zero 2: 0, by camera (2026-12-20, originals/phosphor). A side going up that joins a top going
+ * right left the beam ~2.5 units high at every such corner, whatever the figure's size: a small
+ * outline stayed open by that much and a wide flat top came out sloping. No value of uvm2_bent_left
+ * takes it out (20 to 30 close that corner and throw the other figures off); stopped, all close. */
+#if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
+volatile int uvm2_bent_joins = 0;
+#else
 volatile int uvm2_bent_joins = 1;
+#endif
 #define BENT_RAMP_TAIL uvm2_bent_tail
 /* A RUNNING join's window, short: there is no sign step to wait out (the join was chosen for
  * that), only the hold to charge, and it charges fast -- lengthening the strokes' Y window from 2
@@ -5210,6 +5218,13 @@ volatile float uvm2_bent_speed = 1.f;
 #define BENT_MAX   1024             /* points: a baked bezier at ~1.5 units a point (ENCAJE's knot, ~1600 units, cut short at 256) */
 #define BENT_SEG_MAX 256            /* segments: ENCAJE's knot needs ~70 and the rest was dropped at 64 */
 #define BENT_TURN 0.3f              /* units: a turn smaller than this does not show */
+/* BENT_LOCK: units a segment may be carried off its path by RULE 2. Once X has gone negative it
+ * stays at -1 or lower, so the beam cannot go straight up or down any more: it leans left by at
+ * least (1 - off_x) codes for Y's. A side after a rounded corner leaned up to 2 units over 85, or 1,
+ * as the roundings fell in that frame: it trembled (originals/phosphor's console, the camera
+ * closing in, 2026-12-20). Where the path would be left behind by more than this, the segment is
+ * cut at the last point it could follow, and the next one starts with X free. */
+#define BENT_LOCK 0.3f
 #define BENT_Z_HOLD 9u               /* cycles Z's hold is connected, as set_z's brightness batch */
 /* uvm2_bent_end_dim: per cent of the brightness the beam keeps while a segment's ramp has stopped
  * and the deflection is still arriving (BENT_END_LIT). 100: unchanged, the dot it leaves at every
@@ -5275,8 +5290,14 @@ volatile float uvm2_bent_off_x = -0.11f;
  *   +1.9 codes low, -60 ends 1.7-2.0 codes high; -30 and -15 both within +-1 code on the scope
  *   (its noise), and by eye -30 overlaps, -15 closes: -15. Not the console's alone:
  *   what made the two cartridges differ was the zero reference, each card's caught half charged.
- *   All of these were measured on top of that: with uvm2_bent_zero, -12 on both (2026-12-19). */
+ *   All of these were measured on top of that: with uvm2_bent_zero, -12 on both (2026-12-19).
+ *   The Zero 2, its joins stopped: 3 (2026-12-20, by camera: an outline of ~560 units ends high at -12,
+ *   closes between 0 and 10; a small one closes at all of them). */
+#if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
+volatile int uvm2_bent_off_y = 3;
+#else
 volatile int uvm2_bent_off_y = -12;
+#endif
 #define BENT_OFF_Y ((float)uvm2_bent_off_y * 0.01f)
 
 /* uvm2_bent_zero: a curve loads the ZERO REFERENCE (C305, both axes') itself before it starts: DAC 0, the
@@ -5382,6 +5403,7 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
     kx /= 1.f + uvm2_bent_gain_x * 0.01f, ky /= 1.f + uvm2_bent_gain_y * 0.01f;
     const float step = UVM2_CURVE_STEP * (uvm2_bent_speed > 0.25f ? uvm2_bent_speed : 0.25f);   /* units a piece: speed and brightness */
     const float ox = BENT_OFF_X, oy = BENT_OFF_Y;
+    const float lean = (1.f - ox) * P / (step * kx);        /* X's least leftward move a unit of Y, locked negative */
 
     /* THE SEGMENTS: [a, b] point indices, steep or flat */
     static int sa[BENT_SEG_MAX], sb[BENT_SEG_MAX], steep[BENT_SEG_MAX];
@@ -5440,6 +5462,11 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
              * BENT_TURN units each way. */
             float xtop = px[a] > px[b] ? px[a] : px[b], xlow = px[b];
             int low = b;
+            /* RULE 2's lean (BENT_LOCK): px plus what the lean takes; a beam locked on the negative
+             * side never sees it grow */
+            float lockq = px[b] + lean * __builtin_fabsf(py[b] - py[a]);
+            int lockb = b;
+            float lockleft = px[a] - px[b];                  /* how far left it has gone by then */
             while (b < n - 1) {
                 if (lend[b] > b) break;                          /* a straight stretch starts here */
                 const float dx = px[b + 1] - px[b], dy = py[b + 1] - py[b];
@@ -5454,6 +5481,11 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
                 if (px[b + 1] > xtop) xtop = xlow = px[b + 1], low = b + 1;
                 else if (px[b + 1] < xlow) xlow = px[b + 1], low = b + 1;
                 if (xtop - xlow > BENT_TURN && px[b + 1] - xlow > BENT_TURN) { b = low; break; }
+                if (st) {
+                    const float q = px[b + 1] + lean * __builtin_fabsf(py[b + 1] - py[a]);
+                    if (q < lockq) lockq = q, lockb = b + 1, lockleft = xtop - px[b + 1];
+                    else if (q - lockq > BENT_LOCK && lockleft > BENT_LOCK) { b = lockb; break; }
+                }
                 if (!st) {                                       /* by length: within BENT_TOL of the chord */
                     const float L = cum[b + 1] - cum[a];
                     int ok = 1;
@@ -5737,9 +5769,12 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
          * held X at 0 down a whole side, 2026-12-19) */
         posahead[b] = 0;
         float ahead = px[b];                        /* the rightmost point from here on */
+        float aheadq = px[b] + lean * __builtin_fabsf(py[b] - py[a]);       /* the same with the lean: BENT_LOCK */
         for (int q = b - 1; q >= a; q--) {
-            posahead[q] = (uint8_t)(posahead[q + 1] || ahead - px[q] > BENT_TURN);
+            const float pq = px[q] + lean * __builtin_fabsf(py[q] - py[a]);
+            posahead[q] = (uint8_t)(posahead[q + 1] || ahead - px[q] > BENT_TURN || (steep[g] && aheadq - pq > BENT_LOCK));
             if (px[q] > ahead) ahead = px[q];
+            if (pq > aheadq) aheadq = pq;
         }
         float carry = 0.f;
         int last_xc = 1000;                         /* the X code written last in this segment */
