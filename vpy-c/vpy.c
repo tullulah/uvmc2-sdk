@@ -1377,6 +1377,22 @@ __attribute__((weak)) void uvm2_draw_intensity(int brightness) { (void)brightnes
 #define REC_BZ       0x80
 #define REC_BZ_MAX   (3 * 255 + 1)
 #define REC_BZ_STEP  4.f
+#define REC_DASH     8.f        /* units: a single straight piece this short is a petal, a snowflake */
+__attribute__((weak)) void uvm2_draw_curves_long(void) { }
+/* 1: the path at p is one short straight piece: an ordinary stroke, a third of the time of a curve */
+static int rec_dash(const unsigned char *p)
+{
+    const int m = 3 * p[3];
+    float l = 0.f;
+    int ex = 0, ey = 0;
+    for (int i = 0; i < m; i++) {
+        const int dx = (int8_t)p[6 + 2 * i], dy = (int8_t)p[7 + 2 * i];
+        l += __builtin_sqrtf((float)(dx * dx + dy * dy));
+        ex += dx, ey += dy;
+    }
+    /* straight: no longer along its controls than from end to end, a quarter of a unit apart */
+    return p[3] == 1 && l <= 4.f * REC_DASH && l - __builtin_sqrtf((float)(ex * ex + ey * ey)) < 1.f;
+}
 __attribute__((weak)) int uvm2_draw_bezier(const float *x, const float *y, int n)
 {
     (void)x; (void)y; (void)n;
@@ -1388,6 +1404,7 @@ static const unsigned char *rec_bezier(const unsigned char *p, int x, int y, int
     static int no_curves;
     const int br = p[2] & 0x7F, segs = p[3], n = 3 * segs + 1;
     const float k = (float)scale / (128.f * 4.f);
+    const int dash = rec_dash(p);
     int32_t qx = 4 * (int32_t)(int8_t)p[0] + p[4], qy = 4 * (int32_t)(int8_t)p[1] + p[5];
     p += 6;
     for (int i = 0; i < n; i++) {
@@ -1396,7 +1413,12 @@ static const unsigned char *rec_bezier(const unsigned char *p, int x, int y, int
         cx[i] = fx > 127.f ? 127.f : fx < -127.f ? -127.f : fx;
         cy[i] = fy > 127.f ? 127.f : fy < -127.f ? -127.f : fy;
     }
+    if (dash) {
+        sb_push_dev((int32_t)(cx[0] * VPY_SCALE), (int32_t)(cy[0] * VPY_SCALE), (int32_t)(cx[3] * VPY_SCALE), (int32_t)(cy[3] * VPY_SCALE), br);
+        return p;
+    }
     if (!no_curves) {
+        uvm2_draw_curves_long();
         uvm2_draw_intensity(br);
         if (uvm2_draw_bezier(cx, cy, n) >= 0) return p;
         no_curves = 1;

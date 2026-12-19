@@ -309,6 +309,9 @@ extern volatile int32_t uvm2_curve_lead;
 /* a curve longer than this (units) is drawn in pieces of about this length, each its own exact
  * jump; 0 = one curve however long (under test) */
 extern volatile float uvm2_curve_max_len;
+/* For a program whose curves are long outlines (Bad Apple): from here on they go by uvm2_draw_bent on
+ * the PiTrex too, which keeps its place along thousands of units in one stroke. The UVMC2 always does. */
+void uvm2_draw_curves_long(void);
 /* cycles added to the window X is corrected for: the DAC's slew from Y to X (under test) */
 extern volatile float uvm2_curve_win;
 /* under test: the kick along the piece's X (1) or always +X (0); and how much of the window's
