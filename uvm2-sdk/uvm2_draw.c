@@ -5146,23 +5146,16 @@ int uvm2_draw_xonly(const float *x, const float *y, int n)
 volatile float uvm2_bent_gain_x, uvm2_bent_gain_y;
 /* per cent MORE that a negative value on the DAC moves X than a positive one (uvm2_curve_xneg's
  * measurement, which bent did not have) */
-#ifdef UVM2_PITREX
 volatile float uvm2_bent_xneg = 0.3f;
-#else
-volatile float uvm2_bent_xneg;              /* the UVMC2: not measured */
-#endif
 static float bent_x(float code) { return code < 0.f ? code * (1.f + uvm2_bent_xneg * 0.01f) : code; }
 volatile float uvm2_bent_tail = 2.9f;
 /* uvm2_bent_joins: which segments may join with the ramp running: 2 all that need no sign step, 1
  * only those on the positive side, 0 none. The PiTrex: 1, by camera (the Zero 1's console,
  * 2026-12-19): a zigzag drawn leftwards, up then down with X negative, fell ~4 units a tooth with
  * the negative join running and came back level with it stopped; drawn rightwards it was level
- * either way. Why is open. The UVMC2 keeps 2, as its figures closed. */
-#ifdef UVM2_PITREX
+ * either way. Why is open. The UVMC2 had kept 2, as its figures closed: the same zigzag falls
+ * there, by 60 units in three teeth (serpentina's parts(), sn_side -4, the same day): 1 too. */
 volatile int uvm2_bent_joins = 1;
-#else
-volatile int uvm2_bent_joins = 2;
-#endif
 #define BENT_RAMP_TAIL uvm2_bent_tail
 /* A RUNNING join's window, short: there is no sign step to wait out (the join was chosen for
  * that), only the hold to charge, and it charges fast -- lengthening the strokes' Y window from 2
@@ -5176,12 +5169,8 @@ volatile int uvm2_bent_joins = 2;
  * lag: the channel closes with it inside and the whole segment runs at that Y. By camera (serpentina's
  * parts(), the PiTrex, 2026-12-19): 140 units up after 140 down, joined running, came ~9 short; the same
  * up by itself, or after a stop, right on its mark. So Y is written past its value by what will be
- * left, and the model takes what the hold really gets. 0: as before (the UVMC2: not measured). */
-#ifdef UVM2_PITREX
+ * left, and the model takes what the hold really gets. 0: as before. The UVMC2 asks for the same. */
 volatile float uvm2_bent_left = 3.2f;
-#else
-volatile float uvm2_bent_left;
-#endif
 #define BENT_TOL   0.5f             /* units: half the smallest step a coordinate has */
 #define BENT_XMAX  110.f            /* codes: X's velocity with room for the offset and the carry */
 #define BENT_STEEP 4.f              /* |dx/dy| a by-height segment starts at: ~14 degrees off horizontal */
@@ -5246,18 +5235,13 @@ static uint32_t bent_end_lit(float vx, float vy)
     return lit < 2u ? 2u : lit;
 }
 
-/* what DAC code 0 moves (codes). The console's analog, not the cartridge's: the same on the
- * UVMC2 and the PiTrex, both of which leave the zero reference (C305) at 0. X +0.84 from runs'
- * own measurement (tramos, UVMC2, second console). */
-#ifdef UVM2_PITREX
-/* by camera with the whole screen in view, 2026-12-19, hardware/pitrex/serpentina, with
- * uvm2_bent_xneg 0.3, uvm2_bent_zero 1, uvm2_bent_left 3.2 and off_y -12: 15 lines in one stroke, 2647
- * units, up and down or across, and a circle of three laps each way round. (-0.33 and -40 before that:
- * they made up for that night's zero reference, and the camera did not see all of the screen.) */
+/* what DAC code 0 moves (codes). The console's analog, not the cartridge's: the SAME numbers close
+ * on the PiTrex and on the UVMC2, now that a curve loads its own zero reference (uvm2_bent_zero).
+ * By camera with the whole screen in view, 2026-12-19, hardware/pitrex/serpentina, with
+ * uvm2_bent_xneg 0.3, uvm2_bent_left 3.2 and off_y -12: 15 lines in one stroke, 2647 units, up and
+ * down or across, and a circle of three laps each way round. (Before: 0.84 and 110 on the UVMC2,
+ * -0.33 and -40 on the PiTrex, each making up for its card's zero.) */
 volatile float uvm2_bent_off_x = -0.11f;
-#else
-volatile float uvm2_bent_off_x = 0.84f;
-#endif
 #define BENT_OFF_X uvm2_bent_off_x
 /* uvm2_bent_off_y: what Y's DAC code 0 moves with Y loaded as a stroke's (ramp stopped), in
  * HUNDREDTHS of a code -- an int, so wifimem.py and ENCAJE's "BENT OY" knob can set it -- tuned
@@ -5269,12 +5253,9 @@ volatile float uvm2_bent_off_x = 0.84f;
  *   PiTrex, same console, scope on IC303 pins 1 (Y) and 14 (X), ENCAJE's stadium alone: 0 ends
  *   +1.9 codes low, -60 ends 1.7-2.0 codes high; -30 and -15 both within +-1 code on the scope
  *   (its noise), and by eye -30 overlaps, -15 closes: -15. Not the console's alone:
- *   what makes the two cartridges differ is open (2 bus cycles a write on the PiTrex). */
-#ifdef UVM2_PITREX
-volatile int uvm2_bent_off_y = -12;   /* with the above */
-#else
-volatile int uvm2_bent_off_y = 110;
-#endif
+ *   what made the two cartridges differ was the zero reference, each card's caught half charged.
+ *   All of these were measured on top of that: with uvm2_bent_zero, -12 on both (2026-12-19). */
+volatile int uvm2_bent_off_y = -12;
 #define BENT_OFF_Y ((float)uvm2_bent_off_y * 0.01f)
 
 /* uvm2_bent_zero: a curve loads the ZERO REFERENCE (C305, both axes') itself before it starts: DAC 0, the
@@ -5283,12 +5264,9 @@ volatile int uvm2_bent_off_y = 110;
  * those cycles were worth that day. An ordinary stroke is too short to tell; a step of it moves a stroke
  * of 2600 units by ~33. By camera (serpentina, the first Zero, zero 86, 2026-12-19): the last of 15 lines
  * was 2 to 12 units off, another number every minute; with this, the same within half a unit, and the
- * two offsets above take it out. The next reset puts the card's back. The UVMC2: not measured, 0. */
-#ifdef UVM2_PITREX
+ * two offsets above take it out. The next reset puts the card's back. On the UVMC2
+ * (zero 74) the same 15 lines fell 75 units; with this and the PiTrex's numbers, 1 to 2. */
 volatile int uvm2_bent_zero = 1;
-#else
-volatile int uvm2_bent_zero;
-#endif
 
 /* uvm2_bent_min_gap: the least gap bent gives any write (0 on every board). 1 makes the UVMC2
  * write as the PiTrex does, two cycles a command (cost max(1 + gap, 2)): a test of whether the
