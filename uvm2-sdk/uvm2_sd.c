@@ -80,6 +80,10 @@ int uvm2_sd_error = UVM2_SD_OK;
  * exists so WRITING can be tested without risking anybody's card, against real FAT16, FAT32
  * and exFAT images that `fsck_msdos` / `fsck_exfat` then validate: tools/uvm2_sd_test.sh. */
 #ifndef UVM2_SD_HOST
+/* WITH -DUVM2_SD_FAKECARD only the BYTES are the test's: cs() and xfer() go to a simulated card
+ * (tools/uvm2_sd_card.c) and everything from command() down is this file's own. UVM2_SD_HOST
+ * puts a file in place of the whole protocol, so it cannot see a fault in it; this can. */
+#ifndef UVM2_SD_FAKECARD
 #define PIN_SCK   34
 #define PIN_MOSI  35
 #define PIN_MISO  36
@@ -307,6 +311,20 @@ static void xfer_out(const unsigned char *buf, int n)
 
 #endif  /* UVM2_SD_BITBANG */
 
+#else   /* UVM2_SD_FAKECARD */
+void    uvm2_card_cs(int selected);
+uint8_t uvm2_card_xfer(uint8_t out);
+#define PIN_CS 39
+static int spi_timed_out;
+static void cs(int on) { uvm2_card_cs(on); }
+static void cfg_pin(int pin, int is_output) { (void)pin; (void)is_output; }
+static void sd_pins_init(void) { (void)spi_timed_out; }
+static void sd_speed(int slow) { (void)slow; }
+static uint8_t xfer(uint8_t out) { return uvm2_card_xfer(out); }
+static void xfer_in(unsigned char *buf, int n) { for (int i = 0; i < n; i++) buf[i] = xfer(0xFF); }
+static void xfer_out(const unsigned char *buf, int n) { for (int i = 0; i < n; i++) xfer(buf[i]); }
+#endif  /* UVM2_SD_FAKECARD */
+
 static uint8_t command(uint8_t idx, uint32_t arg, uint8_t crc)
 {
     /* One guard byte and the six-byte frame, sent together: over the peripheral that is one
@@ -527,7 +545,13 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     /* The card addresses 32 bits of sectors (2 TB). A GPT volume past that is not an SD card. */
     if (sector + count > 0x100000000ull) return RES_PARERR;
     uvm2_sd_diag.reads += count;
-    return read_blocks((uint32_t)sector, buff, count) ? RES_OK : RES_ERROR;
+    if (read_blocks((uint32_t)sector, buff, count)) { uvm2_sd_diag.multi += count > 1; return RES_OK; }
+    if (count == 1) return RES_ERROR;
+    /* The run again, one block at a time: a card that will not do CMD18, or that stumbled once,
+     * is slower and not broken; multi_fail says that it happened. */
+    uvm2_sd_diag.multi_fail++;
+    for (UINT i = 0; i < count; i++) if (!read_block((uint32_t)sector + i, buff + i * 512u)) return RES_ERROR;
+    return RES_OK;
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
