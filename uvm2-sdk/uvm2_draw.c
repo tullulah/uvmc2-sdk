@@ -5172,8 +5172,9 @@ volatile float uvm2_bent_tail = 2.9f;
  * The Zero 2: 0, by camera (2026-12-20, originals/phosphor). A side going up that joins a top going
  * right left the beam ~2.5 units high at every such corner, whatever the figure's size: a small
  * outline stayed open by that much and a wide flat top came out sloping. No value of uvm2_bent_left
- * takes it out (20 to 30 close that corner and throw the other figures off); stopped, all close. */
-#if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
+ * takes it out (20 to 30 close that corner and throw the other figures off); stopped, all close.
+ * The Zero 1 the same, with the same film and the same cure (2026-12-20): 0 on every PiTrex. */
+#if defined(UVM2_PITREX)
 volatile int uvm2_bent_joins = 0;
 #else
 volatile int uvm2_bent_joins = 1;
@@ -5292,9 +5293,13 @@ volatile float uvm2_bent_off_x = -0.11f;
  *   what made the two cartridges differ was the zero reference, each card's caught half charged.
  *   All of these were measured on top of that: with uvm2_bent_zero, -12 on both (2026-12-19).
  *   The Zero 2, its joins stopped: 3 (2026-12-20, by camera: an outline of ~560 units ends high at -12,
- *   closes between 0 and 10; a small one closes at all of them). */
+ *   closes between 0 and 10; a small one closes at all of them).
+ *   The Zero 1, its joins stopped: 0 (2026-12-20, by camera, the same outline: high at -12 and -4,
+ *   closes at 0, a trace low at 3, low at 9). */
 #if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
 volatile int uvm2_bent_off_y = 3;
+#elif defined(UVM2_PITREX)
+volatile int uvm2_bent_off_y = 0;
 #else
 volatile int uvm2_bent_off_y = -12;
 #endif
