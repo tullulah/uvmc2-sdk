@@ -169,6 +169,12 @@ static int16_t s_cpool[VPY_CURVE_POOL][2];
 static int     s_ncpool;
 int uvm2_draw_curve(const float *x, const float *y, int n);
 void uvm2_draw_intensity(int brightness);
+/* How vpy_flush draws a curve: set by the first vpy_draw_curve_dev, and only there. Every game
+ * calls vpy_flush; called from it by name, flush_curve brought the SDK's whole curve code and its
+ * tables into every one of them, ~100 KB of SRAM, and games that fitted with v1.4.19 stopped
+ * linking with v1.5.0 (physics_demo, playroom, scene_demo of the starter kit, 2026-12-20). */
+static void flush_curve(const vpy_stroke_t *t);
+static void (*s_flush_curve)(const vpy_stroke_t *t);
 
 void vpy_draw_line_dev(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)
 {
@@ -181,6 +187,7 @@ void vpy_draw_line_dev(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int br)
 int vpy_draw_curve_dev(const int32_t *xy, int n, int br)
 {
     if (n < 2) return -1;
+    s_flush_curve = flush_curve;
     if (s_ncpool + n > VPY_CURVE_POOL || br <= 0) {
         for (int i = 1; i < n; i++) sb_push_dev(xy[2 * i - 2], xy[2 * i - 1], xy[2 * i], xy[2 * i + 1], br);
         return -1;
@@ -230,7 +237,7 @@ void vpy_flush(void)
 #ifdef VPY_COLOR
         if (t->col != last) { last = t->col; color_emit(s_pal[last]); }
 #endif
-        if (t->x0 == CURVE_MARK) { flush_curve(t); continue; }
+        if (t->x0 == CURVE_MARK) { s_flush_curve(t); continue; }
         v_directDraw32(t->x0, t->y0, t->x1, t->y1, t->br & 0x7F);
     }
     s_ncpool = 0;

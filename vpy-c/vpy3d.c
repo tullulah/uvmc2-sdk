@@ -36,13 +36,23 @@ static vpy3d_stats_t s_stats;
 /* per-draw scratch */
 static int32_t TC[VPY3D_MESH_MAXV][3];       /* vertices in camera space */
 static uint8_t FV[VPY3D_MESH_MAXF];          /* 1 = face turned toward us */
-static uint8_t ED[VPY3D_MESH_MAXE];             /* 0 skip, 1 draw, 2 already drawn */
-static uint8_t ES[VPY3D_MESH_MAXE];             /* 1 = silhouette, 0 = interior */
+/* Two tables that are never alive together share their memory: the edges' marks (ED, ES), done
+ * with once the runs are built, and the runs' links (RN), used only from there on. RN holds
+ * MESH_MAXE / 2 runs this way; a mesh with more picks its next run by searching, the same order
+ * slower. Apart, RN took 8 KB more with a pool of 2048 edges, and games without 2.5 KB to spare
+ * stopped linking (physics_demo, 2026-12-20). */
+static union {
+    struct { uint8_t ed[VPY3D_MESH_MAXE], es[VPY3D_MESH_MAXE]; } e;
+    int16_t rn[VPY3D_MESH_MAXE];
+} s_er;
+#define ED s_er.e.ed                         /* 0 skip, 1 draw, 2 already drawn */
+#define ES s_er.e.es                         /* 1 = silhouette, 0 = interior */
+#define RN s_er.rn
 /* the runs of one mesh, as vertex pairs, before they are put in an order */
 static uint16_t RA[VPY3D_MESH_MAXE], RB[VPY3D_MESH_MAXE];
 static uint8_t  RU[VPY3D_MESH_MAXE];            /* already emitted */
 /* the runs meeting at each vertex, by run (end 2i is RA[i]'s, 2i + 1 RB[i]'s), lowest run first */
-static int16_t  RH[VPY3D_MESH_MAXV], RN[2 * VPY3D_MESH_MAXE];
+static int16_t  RH[VPY3D_MESH_MAXV];
 static int      s_chain = 1;                 /* follow connectivity when emitting */
 static int      s_wire;                      /* draw hidden edges too: see the header */
 static int      s_mesh_occl;                 /* meshes go through the occluder: see the header */
@@ -1706,15 +1716,19 @@ VPY3D_FAST static void draw_surface(const vpy_mesh *m, const vpy_xf *place, int 
      * before its end when both are), else the lowest unused: found through the runs at each
      * vertex rather than by searching them all, which was a run's every pick over every run
      * (MGS's submarine and dock, 2026-10-31) */
-    for (int i = 0; i < ns; i++) RH[RA[i]] = RH[RB[i]] = -1;
-    for (int i = ns - 1; i >= 0; i--) {
+    const int links = 2 * ns <= VPY3D_MESH_MAXE;    /* they fit in RN (see s_er) */
+    if (links) for (int i = 0; i < ns; i++) RH[RA[i]] = RH[RB[i]] = -1;
+    if (links) for (int i = ns - 1; i >= 0; i--) {
         RN[2 * i + 1] = RH[RB[i]]; RH[RB[i]] = (int16_t)(2 * i + 1);
         RN[2 * i]     = RH[RA[i]]; RH[RA[i]] = (int16_t)(2 * i);
     }
     int cur = -1, lowest = 0;
     for (int done = 0; done < ns; done++) {
         int pick = -1, flip = 0;
-        if (cur >= 0) {
+        if (cur >= 0 && !links) {
+            for (int i = lowest; i < ns; i++)
+                if (!RU[i] && (RA[i] == cur || RB[i] == cur)) { pick = i; flip = RA[i] != cur; break; }
+        } else if (cur >= 0) {
             while (RH[cur] >= 0 && RU[RH[cur] >> 1]) RH[cur] = RN[RH[cur]];
             if (RH[cur] >= 0) { pick = RH[cur] >> 1; flip = RA[pick] != cur; }
         }

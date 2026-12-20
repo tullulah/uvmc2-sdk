@@ -421,8 +421,11 @@ void vpysoft_step(void)
  * build has it. A cut spring ends a curve there. Not under occlusion (a curve is not cut where
  * something hides it) nor when a point is behind the camera or off the screen: there, the lines as
  * before. A mesh or an open body keeps its lines. Off by default. */
-static int s_curves;
-void vpysoft_set_curves(int on) { s_curves = on ? 1 : 0; }
+/* (a pointer, set when they are asked for: named where it is called, it would bring the SDK's curve
+ * code into every game with a soft body -- see s_flush_curve in vpy.c) */
+static int draw_curves(int b, int br, int mode);
+static int (*s_curves)(int b, int br, int mode);
+void vpysoft_set_curves(int on) { s_curves = on ? draw_curves : 0; }
 /* A TEST: 1 draws the top half of a cloth's rows each as one whole curve
  * and the bottom half in pieces (vpy3d_curve_chunk), to see one correction on both at once. */
 int vpysoft_test_half_rows;
@@ -513,7 +516,7 @@ static void draw_mode(int b, int br, int mode)
     if (b < 0 || b >= VPYSOFT_MAX_BODIES || s_b[b].kind == K_FREE) return;
     const int keep = vpy_get_priority();
     vpy_set_priority(VPY_PRI_LOW);
-    if (s_curves && mode != 1 && draw_curves(b, br, mode)) { vpy_set_priority(keep); return; }
+    if (s_curves && mode != 1 && s_curves(b, br, mode)) { vpy_set_priority(keep); return; }
     uint32_t drawn = 0, shed = 0;
     for (int j = 0; j < s_b[b].ns; j++) {
         const spring_t *s = &s_s[s_b[b].s0 + j];

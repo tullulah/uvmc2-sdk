@@ -3,6 +3,15 @@
 Releases are the repository's tags (`vX.Y.Z`); Vectrex Studio's IDE installs them by tag. Each
 entry says what changes for a game built with that version.
 
+## v1.5.1 — games without curves get their memory back
+
+* Fixed: v1.5.0 put the curve code and its tables, about 100 KB of SRAM, in every UVMC2 game built
+  with libvpy, whether it drew a curve or not, and a game short of memory no longer linked
+  (``region `RAM' overflowed``). They now come in only with the calls that draw curves. What a game
+  draws does not change.
+* vpy3d: the table added in v1.5.0 to order a mesh's strokes shares the memory of one that was
+  already there (8 KB with a pool of 2048 edges). The order is the same.
+
 ## v1.5.0 — curves, the PiTrex's radios, and how we make things
 
 Drawing

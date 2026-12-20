@@ -423,7 +423,15 @@ void uvm2_svc_dispatch(uint32_t *frame)
         uvm2_draw_delta_q4((int)(int32_t)r0, (int)(int32_t)r1);
         break;
     case SYS_DRAW_VEC_CURVE:
+        /* Only where somebody can ask. This table is in every image, and with it came the SDK's
+         * whole curve code, ~70 KB of SRAM, in games without one curve. A .um2's VPy program with
+         * smooth paths has vpy_curve.c and does not come here (VPYX_CURVE: vpy_cli's define for
+         * it); any other gets "not drawn" and draws its strokes. */
+#if defined(VPYX_CURVE) || defined(UVM2_PITREX) || defined(UVM2_SVC_VEC_CURVE)
         frame[0] = (uint32_t)uvm2_draw_vec_path((const uint8_t *)frame[0], (int)frame[1], (int)frame[2]);
+#else
+        frame[0] = 0;
+#endif
         break;
 
     /* ONE RAMP FOR A WHOLE COLLINEAR RUN. The emitter (sdk_rp2350.c flush_frame) has

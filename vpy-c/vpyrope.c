@@ -160,18 +160,20 @@ void vpyrope_step(void)
  * per link -- the SDK's uvm2_draw_curve, where the build has it. Not under occlusion (a curve is
  * not cut where something hides it) nor when a point is behind the camera or off the screen
  * (vpy3d_curve_points says no): there, its lines as before. Off by default. */
-static int s_curves;
-void vpyrope_set_curves(int on) { s_curves = on ? 1 : 0; }
+/* (a pointer, set when they are asked for: named where it is called, it would bring the SDK's curve
+ * code into every game with a rope -- see s_flush_curve in vpy.c) */
+static int (*s_curve)(const int32_t *xyz, int n, int br, int world);
+void vpyrope_set_curves(int on) { s_curve = on ? vpy3d_curve_points : 0; }
 
 static void draw_mode(int rope, int br, int mode)
 {
     if (rope < 0 || rope >= VPYROPE_MAX_ROPES || !s_r[rope].used) return;
     const pt_t *P = &s_p[s_r[rope].first];
-    if (s_curves && mode != 1) {
+    if (s_curve && mode != 1) {
         static int32_t xyz[3 * VPYROPE_MAX_POINTS];
         const int n = s_r[rope].n;
         for (int i = 0; i < n; i++) for (int k = 0; k < 3; k++) xyz[3 * i + k] = P[i].p[k] >> Q;
-        if (vpy3d_curve_points(xyz, n, br, mode == 0) == 0) return;
+        if (s_curve(xyz, n, br, mode == 0) == 0) return;
     }
     for (int i = 0; i + 1 < s_r[rope].n; i++) {
         const int32_t ax = P[i].p[0] >> Q, ay = P[i].p[1] >> Q, az = P[i].p[2] >> Q;
