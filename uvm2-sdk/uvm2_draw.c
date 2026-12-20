@@ -5488,7 +5488,10 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
                 if (xtop - xlow > BENT_TURN && px[b + 1] - xlow > BENT_TURN) { b = low; break; }
                 if (st) {
                     const float q = px[b + 1] + lean * __builtin_fabsf(py[b + 1] - py[a]);
-                    if (q < lockq) lockq = q, lockb = b + 1, lockleft = xtop - px[b + 1];
+                    /* from where it turns left: still at its rightmost, the lock has not begun. Kept
+                     * from the segment's start, a path going right first and left later was never
+                     * cut, and was drawn straight down and then across (a Bad Apple frame, 18 units) */
+                    if (q < lockq || xtop - px[b + 1] <= BENT_LOCK) lockq = q, lockb = b + 1, lockleft = xtop - px[b + 1];
                     else if (q - lockq > BENT_LOCK && lockleft > BENT_LOCK) { b = lockb; break; }
                 }
                 if (!st) {                                       /* by length: within BENT_TOL of the chord */
