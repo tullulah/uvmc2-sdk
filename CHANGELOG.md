@@ -70,8 +70,7 @@ Tools
 * Fixed: the prebuilt SD bridge's leaning letters.
 * New: `CLAUDE.md`, the guide for an AI assistant.
 
-Not yet seen on a console: the last corrections to the curves on a UVMC2 (a path cut where X turns,
-the sides after a rounded corner), and the card's retry after a failed run.
+Not yet seen on a console: the card's retry after a failed run.
 
 ## v1.4.19 — the stage fitted under an overlay, the PiTrex, and the Universal Vectrex Package
 

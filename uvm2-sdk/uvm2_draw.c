@@ -5173,12 +5173,11 @@ volatile float uvm2_bent_tail = 2.9f;
  * right left the beam ~2.5 units high at every such corner, whatever the figure's size: a small
  * outline stayed open by that much and a wide flat top came out sloping. No value of uvm2_bent_left
  * takes it out (20 to 30 close that corner and throw the other figures off); stopped, all close.
- * The Zero 1 the same, with the same film and the same cure (2026-12-20): 0 on every PiTrex. */
-#if defined(UVM2_PITREX)
+ * The Zero 1 the same, with the same film and the same cure (2026-12-20). And the UVMC2, the same
+ * day, frames of the film frozen: with 1, a square of ~10 units came out as a D (its two joins on
+ * the positive side rounded off), a screen's outline with one corner cut and a step in its top;
+ * with 0 all of them square and closed, and the same frames a second in 17 scenes. 0 everywhere. */
 volatile int uvm2_bent_joins = 0;
-#else
-volatile int uvm2_bent_joins = 1;
-#endif
 #define BENT_RAMP_TAIL uvm2_bent_tail
 /* A RUNNING join's window, short: there is no sign step to wait out (the join was chosen for
  * that), only the hold to charge, and it charges fast -- lengthening the strokes' Y window from 2
@@ -5295,13 +5294,13 @@ volatile float uvm2_bent_off_x = -0.11f;
  *   The Zero 2, its joins stopped: 3 (2026-12-20, by camera: an outline of ~560 units ends high at -12,
  *   closes between 0 and 10; a small one closes at all of them).
  *   The Zero 1, its joins stopped: 0 (2026-12-20, by camera, the same outline: high at -12 and -4,
- *   closes at 0, a trace low at 3, low at 9). */
+ *   closes at 0, a trace low at 3, low at 9).
+ *   The UVMC2, its joins stopped: 0 (2026-12-20, by camera, an outline of ~360 units: high at -12,
+ *   closes at -4 and 0, a trace low at 4, low at 10). */
 #if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
 volatile int uvm2_bent_off_y = 3;
-#elif defined(UVM2_PITREX)
-volatile int uvm2_bent_off_y = 0;
 #else
-volatile int uvm2_bent_off_y = -12;
+volatile int uvm2_bent_off_y = 0;
 #endif
 #define BENT_OFF_Y ((float)uvm2_bent_off_y * 0.01f)
 

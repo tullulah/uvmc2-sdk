@@ -134,8 +134,7 @@ libvpy's C calls take deflection units (127 to a device unit) and fall back to s
 where the target has no curves. VPy's `DRAW_BEZIER` and `DRAW_BEZIER_QUAD` are older and are **not**
 curves in this sense: they draw `steps` separate straight lines.
 
-The UVMC2 has drawn all of this on a console, except the last corrections of v1.5.0 (paths cut where
-X turns, sides after a rounded corner), which have been seen on both PiTrex boards only.
+All of this has been seen on a console, with the UVMC2 and with both PiTrex boards.
 
 ## The bright dots
 
@@ -143,7 +142,7 @@ Look at a circle on a console and you will see some points brighter than the res
 side, a few together at the top and at the bottom. They are the places where the beam **stops**, and
 a beam that stands still while it is lit burns a dot.
 
-![A circle three times: as 46 straight strokes, with a stop at every joint; as a curve on a PiTrex, with 12 stops; and on a UVMC2, with 9. In orange, the stop where X changes sign](img/curve-stops.svg)
+![A circle twice: as 46 straight strokes, with a stop at every joint; as a curve, with 12. In orange, the stop where X changes sign](img/curve-stops.svg)
 
 These are the stops of `ring(0, 0, 50, 90)`, taken from the SDK's own code. It is drawn from the right
 side, going up. The first circle is what it would take to make it as round with straight strokes.
@@ -160,7 +159,7 @@ there is nothing at the right side but the circle's own start and end.
 written while the beam is still. Along the sides a single Y velocity is enough, because the SDK
 follows the shape by changing X alone. At the top and the bottom the circle is nearly flat, Y goes
 from climbing to falling within a few units, and it takes several short stretches to follow it, each
-with its own Y. A UVMC2 joins some of them without stopping: those where neither number is negative.
+with its own Y.
 
 **How bright they are.** The beam stays lit up to 16 cycles (about 11 microseconds) after each stop is ordered,
 because the tube's deflection is still arriving: blanked earlier, the curve opens there. Where the
@@ -174,7 +173,7 @@ With the console's brightness high, they bloom and are easy to see; low, they ne
   too, at the same place. Put them on one that is there anyway: a circle begun at its left side has
   one dot less than one begun at its right.
 * **Prefer one big curve to many small ones.** The stops grow slowly with the size: 8 for a radius of
-  10, 12 for 50, 16 for 110 (on a PiTrex). In a small circle they are closer together, and show more.
+  10, 12 for 50, 16 for 110. In a small circle they are closer together, and show more.
 * **Do not add points or pieces to smooth them out.** The stops come from the shape, not from how many
   beziers describe it.
 
@@ -252,8 +251,8 @@ the joints need different care. The SDK sets these by board at start-up:
 
 | | UVMC2 | PiTrex, Zero 2 | PiTrex, first Zero |
 |---|---|---|---|
-| `uvm2_bent_joins` (1: segments join without stopping) | 1 | 0 | 0 |
-| `uvm2_bent_off_y` (hundredths of a DAC code added to Y) | -12 | 3 | 0 |
+| `uvm2_bent_joins` (1: some segments join without stopping, and corners come out cut) | 0 | 0 | 0 |
+| `uvm2_bent_off_y` (hundredths of a DAC code added to Y) | 0 | 3 | 0 |
 
 They were measured with a camera, **on one console per board**. Yours may differ a little. The
 screen's calibration ([calibration.md](calibration.md)) applies to curves as well, and it comes

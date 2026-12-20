@@ -126,27 +126,22 @@ int main(void) { vpy_run(setup, loop); }
     s = list(zip(numbers(spline, 'sx'), numbers(spline, 'sy')))
     save('curve-spline', curves[3], dashed(s, '#5b6b7a') + dots(s), (-100, -50, 100, 60))
 
-    # The stops of a circle, as the SDK decides them for each board, and the same circle in straight
+    # The stops of a circle, as the SDK decides them, and the same circle in straight
     # strokes that leave it by no more than a curve's do (uvm2_bent_tol, 0.12 units).
     r = 50
     sides = math.ceil(math.pi / math.acos(1 - 0.12 / r))
     poly = [(r * math.cos(2 * math.pi * t / sides), r * math.sin(2 * math.pi * t / sides)) for t in range(sides + 1)]
     circle = [(r * math.cos(t * math.pi / 180), r * math.sin(t * math.pi / 180)) for t in range(361)]
     at = lambda x0, p: (90, [(int((x0 + x) * U), int(y * U)) for x, y in p], True)
-    pitrex, n = stops(0, 3, r)
-    uvmc2, m = stops(1, -12, r)
-    print('circle of %d: %d straight strokes; PiTrex %d segments, %d stops; UVMC2 %d, %d'
-          % (r, sides, n, len(pitrex), m, len(uvmc2)))
-    over = spots(poly[:-1], -125)
-    for x0, found in ((0, pitrex), (125, uvmc2)):
-        over += spots([(x, y) for x, y, sign in found if not sign], x0)
-        over += spots([(x, y) for x, y, sign in found if sign], x0, MARK)
-    over += words(-125, -68, '%d straight strokes' % sides) + words(0, -68, 'a curve, PiTrex')
-    over += words(125, -68, 'a curve, UVMC2')
-    save('curve-stops', [at(-125, poly), at(0, circle), at(125, circle)], over, (-184, -76, 184, 60), 800)
+    found, n = stops(0, 0, r)
+    print('circle of %d: %d straight strokes; %d segments, %d stops' % (r, sides, n, len(found)))
+    over = spots(poly[:-1], -65)
+    over += spots([(x, y) for x, y, sign in found if not sign], 65)
+    over += spots([(x, y) for x, y, sign in found if sign], 65, MARK)
+    over += words(-65, -68, '%d straight strokes' % sides) + words(65, -68, 'a curve')
+    save('curve-stops', [at(-65, poly), at(65, circle)], over, (-124, -76, 124, 60), 640)
     for k in (10, 20, 35, 80, 110):
-        p, q = stops(0, 3, k), stops(1, -12, k)
-        print('  radius %d: PiTrex %d stops, UVMC2 %d' % (k, len(p[0]), len(q[0])))
+        print('  radius %d: %d stops' % (k, len(stops(0, 0, k)[0])))
 
     good, bad = serpentine(7, -50), serpentine(7, 50, 2.0)
     up = lambda p: (90, [(int(x * U), int(y * U)) for x, y in p], True)
