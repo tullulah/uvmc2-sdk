@@ -33,7 +33,7 @@ playfield, through the same transform as the game. The figure moves and stretche
 numbers change, which makes it easy to line it up with the sheet. A game without a reference
 figure shows the window frame instead.
 
-The values are written to `.conf/<GAME>.CFG` as `stage1_w`, `stage1_h`, `stage1_x`,
+The values are written to `.conf/<GAME>.CFG` (on a PiTrex, `config/<GAME>.CFG`) as `stage1_w`, `stage1_h`, `stage1_x`,
 `stage1_y` … `stage4_y`. A row left at its default is not written, so a game nobody fitted
 keeps a file the same size as before.
 

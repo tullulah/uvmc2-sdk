@@ -218,8 +218,9 @@ void     uvm2_draw_penup(void);
  * it points UVM2_CURVE_STEP apart (uvm2_curve_resample) for an even brightness. Per piece it
  * is cheaper than a straight stroke, which stops the ramp at every vertex.
  *
- * MEASURED ON A PITREX ONLY (uvm2_draw.c says what and how). On the cartridges it has not been
- * seen on a console. It honours the rotation and the stage, not uvm2_draw_set_scale. */
+ * docs/curves.md is the guide: which call, the limits, what fits in a frame, each board's
+ * numbers. Seen on the UVMC2 and on both PiTrex boards (uvm2_draw.c says what was measured on
+ * which). It honours the rotation and the stage, not uvm2_draw_set_scale. */
 #define UVM2_CURVE_STEP 4.5f
 int  uvm2_draw_curve(const float *x, const float *y, int n);
 /* Pole Position's way: one ramp, Y sampled once (points evenly spaced in Y), only X rewritten. Under test. */

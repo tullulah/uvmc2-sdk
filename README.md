@@ -1,8 +1,8 @@
 # uvmc2-sdk
 
-The SDK for Vectrex games that run on a **UVMC2** (an RP2350 cartridge): the
-runtime that lives inside a `.um2` image, the game-facing API, the beam model and
-the bus stream. It is its own repository so that every project uses **one**
+The SDK for Vectrex games that run on a **UVMC2** (an RP2350 cartridge) and on a
+**PiTrex** (a Raspberry Pi Zero in the cartridge slot): the runtime that lives inside the
+image, the game-facing API, the beam model and the bus stream. It is its own repository so that every project uses **one**
 copy of it, as a git submodule:
 
 | project | mounted at |
@@ -20,10 +20,30 @@ rp2350-sdk/      the game-facing API (v_directDraw32 &c.) and linker scripts
 vectrex-draw/    the beam model (Rust, no_std)
 vectrex-bus/     the PIO + DMA bus stream (Rust, no_std)
 vpy-c/           libvpy: shapes, sprites, text, input, sound, the stroke buffer, 3D
+pitrex/          the PiTrex's board layer; pitrex.mk is what a game includes
 pitrex-sim/      the host-side contract, for desktop harnesses
-tools/           package_um2.py (the .um2 header)
+tools/           packages, the cartridge over USB, the UVMC2's installer
+  shot/          frames of a game as pictures, with no console
+  anim/          animations drawn by code, and songs asked for by the bar
+  bench/         a camera on the screen, an oscilloscope over USB (on a computer)
+docs/            the guides (below)
 third_party/     FatFs (the SD card's file system; see its README for local changes)
 ```
+
+## The guides
+
+| | |
+|---|---|
+| [docs/curves.md](docs/curves.md) | smooth strokes: which call, the limits, what fits in a frame |
+| [docs/animation.md](docs/animation.md) | a vector film, from the storyboard to the card |
+| [docs/music.md](docs/music.md) | a song made for the picture, and recorded music on the card |
+| [docs/pitrex.md](docs/pitrex.md) | building for a PiTrex; its WiFi and its Bluetooth |
+| [docs/pitrex-gpu.md](docs/pitrex-gpu.md) | the Zero 2's graphics unit, for hidden lines |
+| [docs/uvp.md](docs/uvp.md) | one file per game, for every board |
+| [docs/calibration.md](docs/calibration.md) | fitting a game under an overlay |
+| [docs/camera.md](docs/camera.md) | measuring the picture with a webcam |
+| [docs/scope.md](docs/scope.md) | measuring the board with an oscilloscope |
+| [CLAUDE.md](CLAUDE.md) | for an AI assistant writing a game, or changing the SDK |
 
 ## Using it
 

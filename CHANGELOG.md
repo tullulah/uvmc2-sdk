@@ -3,6 +3,76 @@
 Releases are the repository's tags (`vX.Y.Z`); Vectrex Studio's IDE installs them by tag. Each
 entry says what changes for a game built with that version.
 
+## v1.5.0 — curves, the PiTrex's radios, and how we make things
+
+Drawing
+
+* New: curves. A path is one lit stroke that bends, on the UVMC2 and on the PiTrex: cubic beziers
+  (`uvm2_draw_bezier`), a shape given as a function (`uvm2_bz_begin`, `uvm2_bz_fn`, `uvm2_bz_line`,
+  `uvm2_bz_draw`), a smooth path through points (`uvm2_draw_spline`) and a polyline
+  (`uvm2_draw_curve`). `uvm2_draw_curves_long()` at start-up chooses the method for long outlines on
+  a PiTrex. Which to use, the limits, what fits in a frame, and why a curve has a few brighter dots:
+  `docs/curves.md`.
+* New: the same in libvpy: `vpy_draw_curve_dev`; ropes, cloths and blobs as smooth strokes
+  (`vpyrope_set_curves`, `vpysoft_set_curves`, off by default); smooth paths in a `.vec`; recordings
+  with bezier paths, up to 255 pieces each (`vpy_draw_recording`).
+* New: `uvm2_fsin`, `uvm2_fcos`, `uvm2_fatan2`: the C library's took about 10 us each on the UVMC2.
+* New: `uvm2_draw_jump_exact` and `uvm2_draw_sweep_sr_speed`, for rows of text and rasters that must
+  keep in step.
+* New: the soft bodies can be open (`vpysoft_open`, `vpysoft_add_point`, `vpysoft_add_spring`), cut
+  (`vpysoft_cut`) and pushed at one point (`vpysoft_nudge`).
+* New: vpy3d has a depth buffer for meshes that hide each other (`vpy3d_set_zbuf`, `VPY3D_ZBUF_W`
+  and `_H`), outlines only where the depth jumps (`vpy3d_set_zjump`, `vpy3d_set_zouter`), and
+  silhouettes traced from it (`vpy3d_outline_tagged`). On a PiTrex Zero 2 its graphics unit can fill
+  it: `docs/pitrex-gpu.md`.
+
+Sound, input and the card
+
+* New: `uvm2_jack_queued()`: the samples written and not heard yet. A picture that follows the music
+  subtracts them.
+* New: the second stick, for a program that asks (`uvm2_input_set_two_sticks`).
+* New: the card is read several blocks to a command (CMD18). A run that fails is read again block by
+  block; `uvm2_sd_diag.multi` and `multi_fail` count both.
+* Fixed: USB headphones that failed to start are tried again after a bus reset.
+
+PiTrex
+
+* New: Bluetooth and WiFi inside a game, when it is built with `PITREX_WITH` and the menu's monitor
+  ([tullulah/pitrex](https://github.com/tullulah/pitrex)). A controller arrives as the console's own
+  (or whole, in `uvm2_pitrex_pad.h`), and the jack's sound goes to the speaker in stereo. Setting it
+  up and its limits: `docs/pitrex.md`.
+* Changed: every setting is in `config/`, and what the games read and save in `gamedata/`, hidden.
+  The menu moves what an older card had in `.conf/`.
+* Changed: each Pi keeps its own calibration on the card, so one card can go from one to the other.
+  The Zero 2's zero starts at 9.
+* Changed: the Zero 2's start waits for the ARM's clock to settle before measuring the bus.
+* Changed: on the first Pi Zero a list is padded only to the time that is left, and a program slower
+  than the refresh has its last picture drawn again at even intervals (`uvm2_redraw_poll`).
+* Fixed: on the first Pi Zero: the settings and the start screen were not read; a float too small for
+  the normal format stopped the program for good; letters came out bent.
+* Fixed: a write that came late inside a stroke pushed every write after it, and long rows of text
+  came apart.
+* Fixed: the reset button counts only when it reads pressed several times.
+* Fixed: a program started from the menu could find its zeroed variables with the last one's values.
+
+Tools
+
+* New: the UVMC2's package installer, with its source: `tools/installer/`.
+* New: `tools/anim/`: pictures drawn as silhouettes that hide each other, as a recording
+  (`silhouette.py`), and songs of sections with a known length (`make_song.py`).
+  `docs/animation.md`, `docs/music.md`.
+* New: `tools/shot/shot.py`: the frames of a game as pictures, made on the computer by its own
+  code. The figures of the guides come from it (`docs/img/figures.py`).
+* New: `tools/bench/`: a photo of the screen (macOS) and a Hantek DSO5102P read over USB.
+  `docs/camera.md`, `docs/scope.md`.
+* New: `tools/uvmc2_var.py`: a running game's variables, by name, over USB.
+* New: the SD driver is tested against a simulated card that can fail on request.
+* Fixed: the prebuilt SD bridge's leaning letters.
+* New: `CLAUDE.md`, the guide for an AI assistant.
+
+Not yet seen on a console: the last corrections to the curves on a UVMC2 (a path cut where X turns,
+the sides after a rounded corner), and the card's retry after a failed run.
+
 ## v1.4.19 — the stage fitted under an overlay, the PiTrex, and the Universal Vectrex Package
 
 * New: STAGE W / H / X / Y on the calibration screen, for fitting the picture under an overlay:
