@@ -522,6 +522,11 @@ static const uint16_t ZERO_REF_LEFT_Q10[ZERO_REF_STEPS] = { 337, 233, 161, 111, 
 #define ZERO_REF_FIRST_EXPOSURE 3
 volatile int32_t uvm2_zero_fraction = 1;      /* 0 = the rounded value, as it was on 2026-12-07 */
 /* The reference for `offset` as: settle on *settle, then (if *cycles) *then for *cycles. */
+/* NOT COPIED INTO ITS CALLER, AND SMALL. At -O3 its two loops were unrolled into uvm2_draw_reset,
+ * which went from 1184 to 4260 bytes between v1.4.19 and v1.5.1, and that tipped AAE ports over
+ * the UVMC2's SRAM (Cosmic Chasm by 912 bytes). It runs once per re-zero and chooses three numbers:
+ * nothing here is worth those bytes in speed. Measured: uvm2_draw_reset 1580 + this 204. */
+__attribute__((noinline, optimize("Os")))
 static void zero_ref_plan(int32_t offset, int32_t *settle, int32_t *then, int32_t *cycles)
 {
     const int32_t q10 = (offset + 1) * ZERO_REF_KEPT_Q10 - 1024;      /* the target, in 1/1024 of a step */
