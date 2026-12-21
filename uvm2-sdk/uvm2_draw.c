@@ -4715,8 +4715,14 @@ extern volatile int uvm2_curve_runs;
  * the halves within 2-3 pixels of each other, live, same console and values. */
 volatile int uvm2_curve_bent = 1;
 
+/* The calibration's CURVES page draws through this: set by the first curve a game draws. Called
+ * there by name, it would bring the whole curve code into every UVMC2 game, as v1.5.1 had just
+ * stopped (13 AAE games overflowed SRAM, 2026-12-21). */
+int (*uvm2_wizard_curve)(const float *x, const float *y, int n);
+
 int uvm2_draw_curve(const float *x, const float *y, int n)
 {
+    uvm2_wizard_curve = uvm2_draw_curve;
     if (uvm2_curve_bent && n >= 2) return uvm2_draw_bent(x, y, n);
     if (uvm2_curve_autodir && n >= 2 && n <= CURVE_AUTODIR_MAX) {
         const float cx = x[n - 1] - x[0], cy = y[n - 1] - y[0];

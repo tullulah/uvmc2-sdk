@@ -370,7 +370,18 @@ UVM2_COLD static void page_curves(void)
         const float a = -pi / 2.f - pi * (float)k / (float)CP_ARC;
         x[n] = -CP_HALF + CP_R * uvm2_fcos(a); y[n++] = CP_CY + CP_R * uvm2_fsin(a);
     }
-    uvm2_draw_curve(x, y, n);
+#ifdef UVM2_PITREX
+    uvm2_draw_curve(x, y, n);           /* (the PiTrex has the curve code in every program) */
+#else
+    /* a game that has drawn no curve has no curve code, and the stadium goes as strokes */
+    extern int (*uvm2_wizard_curve)(const float *x, const float *y, int n);
+    if (uvm2_wizard_curve) uvm2_wizard_curve(x, y, n);
+    else {
+        uvm2_draw_move_abs((int)x[0], (int)y[0]);
+        for (int i = 1; i < n; i++) uvm2_draw_delta((int)x[i] - (int)x[i - 1], (int)y[i] - (int)y[i - 1]);
+        uvm2_draw_delta((int)x[0] - (int)x[n - 1], (int)y[0] - (int)y[n - 1]);
+    }
+#endif
     /* STROKES THAT END ON THE CURVE, the Atari logo's fault (its feet, curves, came apart from its
      * trunk, strokes): from outside, each straight stroke stops exactly where the curve should
      * pass -- the two ends across, the two sides' middles up and down. A gap or a stroke run
