@@ -2686,6 +2686,11 @@ volatile int32_t uvm2_stage[UVM2_STAGE_SLOTS][4] = {
     { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 }, { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 },
     { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 }, { UVM2_STAGE_UNIT, UVM2_STAGE_UNIT, 0, 0 },
 };
+/* THE CONSOLE'S PICTURE, SIZE AND POSITION (uvm2_config.h: size_x...): one more gain and
+ * offset, applied over the game's stage -- tube = console(stage(picture)) -- so every game,
+ * with a stage of its own or none, comes out the size the console was set to. */
+volatile int32_t uvm2_screen_size_x = UVM2_STAGE_UNIT, uvm2_screen_size_y = UVM2_STAGE_UNIT;
+volatile int32_t uvm2_screen_pos_x, uvm2_screen_pos_y;
 static int     s_stage_slot;
 static int     s_stage_on;                 /* anything but the identity in force */
 static int32_t s_stage_w = UVM2_STAGE_UNIT, s_stage_h = UVM2_STAGE_UNIT;
@@ -2705,10 +2710,17 @@ void uvm2_stage_refresh(void)
     s_stage_x = (x >= -UVM2_STAGE_OFF_MAX && x <= UVM2_STAGE_OFF_MAX) ? x * (int32_t)UVM2_Q : 0;
     s_stage_y = (y >= -UVM2_STAGE_OFF_MAX && y <= UVM2_STAGE_OFF_MAX) ? y * (int32_t)UVM2_Q : 0;
     /* Q16, rounded: per mille is three digits, Q16 resolves 1/65536, so nothing is lost */
-    s_stage_wq = (int32_t)(((int64_t)s_stage_w * 65536 + UVM2_STAGE_UNIT / 2) / UVM2_STAGE_UNIT);
-    s_stage_hq = (int32_t)(((int64_t)s_stage_h * 65536 + UVM2_STAGE_UNIT / 2) / UVM2_STAGE_UNIT);
-    s_stage_on = s_stage_w != UVM2_STAGE_UNIT || s_stage_h != UVM2_STAGE_UNIT
-              || s_stage_x != 0 || s_stage_y != 0;
+    /* the console's over it: a gain on both the stage's gain and its offset, then its own offset */
+    const int32_t gw = uvm2_screen_size_x >= UVM2_SCREEN_SIZE_MIN && uvm2_screen_size_x <= UVM2_SCREEN_SIZE_MAX ? uvm2_screen_size_x : UVM2_STAGE_UNIT;
+    const int32_t gh = uvm2_screen_size_y >= UVM2_SCREEN_SIZE_MIN && uvm2_screen_size_y <= UVM2_SCREEN_SIZE_MAX ? uvm2_screen_size_y : UVM2_STAGE_UNIT;
+    const int32_t gx = uvm2_screen_pos_x >= -UVM2_SCREEN_POS_MAX && uvm2_screen_pos_x <= UVM2_SCREEN_POS_MAX ? uvm2_screen_pos_x : 0;
+    const int32_t gy = uvm2_screen_pos_y >= -UVM2_SCREEN_POS_MAX && uvm2_screen_pos_y <= UVM2_SCREEN_POS_MAX ? uvm2_screen_pos_y : 0;
+    const int64_t unit2 = (int64_t)UVM2_STAGE_UNIT * UVM2_STAGE_UNIT;
+    s_stage_wq = (int32_t)(((int64_t)s_stage_w * gw * 65536 + unit2 / 2) / unit2);
+    s_stage_hq = (int32_t)(((int64_t)s_stage_h * gh * 65536 + unit2 / 2) / unit2);
+    s_stage_x = (int32_t)(((int64_t)s_stage_x * gw + UVM2_STAGE_UNIT / 2) / UVM2_STAGE_UNIT) + gx * (int32_t)UVM2_Q;
+    s_stage_y = (int32_t)(((int64_t)s_stage_y * gh + UVM2_STAGE_UNIT / 2) / UVM2_STAGE_UNIT) + gy * (int32_t)UVM2_Q;
+    s_stage_on = s_stage_wq != 65536 || s_stage_hq != 65536 || s_stage_x != 0 || s_stage_y != 0;
 }
 
 void uvm2_stage_slot(int slot)
@@ -4697,12 +4709,11 @@ extern volatile int uvm2_curve_runs;
  * the run-drawn curve (0) rewrote Y with the ramp running at every turn of a corner, each write
  * kicked X (the window, the sign pulse), the model's corrections overshot and the figures came out
  * faceted and open; bent's closed and round on the same bezier data (ENCAJE, second console,
- * 2026-12-17). The PiTrex keeps 0: its curves were tuned and drew right. */
-#ifdef UVM2_PITREX
-volatile int uvm2_curve_bent;
-#else
+ * 2026-12-17). The PiTrex too since 2026-12-21: its split path (0) drew the calibration's stadium
+ * sheared -- each half circle leaning, mirrored halves 20-40 photo pixels apart, rippling where
+ * CURVE X straightened it -- on the Zero 2 that a tester's Atari logo came apart on; bent drew
+ * the halves within 2-3 pixels of each other, live, same console and values. */
 volatile int uvm2_curve_bent = 1;
-#endif
 
 int uvm2_draw_curve(const float *x, const float *y, int n)
 {
@@ -5937,6 +5948,19 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
     }
     s_portb = 0x81u;
     if (zlow || zcur != s_z) s_z_stale = 1;         /* the path ended at another Z: the next set_z rewrites */
+    if (uvm2_bent_zero) {
+        /* THE CARD'S ZERO BACK, WHOLE, before the reset. The curve loaded DAC 0 into the zero
+         * reference (above), and uvm2_draw_reset only catches it half way to the card's value --
+         * which is what the calibration was set against, but starting from where the LAST reset
+         * left it, not from 0. From 0 the first stroke after a curve ran on another zero: the
+         * menu's first row of text, drawn after its curves, sloped down to the right against a
+         * straight line drawn under it, and only that row (Zero 2, ZERO 6, 2026-12-21). */
+        bent_emit(UVM2_VIA_PORTA, (uint8_t)uvm2_zero_offset, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x82u, BENT_HOLD_CYCLES);
+        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+    }
     vx_t1cl_forget();
     uvm2_draw_invalidate();
     uvm2_draw_reset();

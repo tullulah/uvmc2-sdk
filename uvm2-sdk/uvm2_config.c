@@ -3,6 +3,7 @@
 #include "uvm2_draw.h"
 #include "uvm2_sd.h"
 #include <string.h>
+extern volatile float uvm2_bent_off_x;      /* uvm2_draw.c: a curve's X landing, codes */
 
 /* UVM2_CONFIG_NO_FLASH: a board with no flash of its own (the PiTrex boots from the card).
  * The card is then the only store, and the flash path below is not compiled. */
@@ -85,6 +86,8 @@ static const struct { const char *n; uint16_t off; unsigned bit; } FIELDS[] = {
     FIELD(turn, UVM2_SETTING_TURN),
     FIELD(usb_volume, 0),
     STAGE_ROW(1), STAGE_ROW(2), STAGE_ROW(3), STAGE_ROW(4),
+    FIELD(cal2, 0), FIELD(curve_x, 0), FIELD(curve_y, 0),
+    FIELD(size_x, 0), FIELD(size_y, 0), FIELD(pos_x, 0), FIELD(pos_y, 0),
 };
 /* THE REFRESH STARTS AT THE GAME'S OWN, UVM2_HZ: 50 for most, but an arcade machine can have
  * its own (Armor Attack runs at 38 Hz, and at 50 it played 32% fast). 0 there means "flat
@@ -313,6 +316,16 @@ UVM2_COLD void uvm2_config_current(struct uvm2_config *c)
     c->buttons    = uvm2_setting_buttons;
     c->turn       = uvm2_setting_turn;
     c->usb_volume = uvm2_setting_usb_volume >= 0 ? uvm2_setting_usb_volume + 1 : 0;
+    c->cal2    = 1;
+    {   /* the curves' landing (uvm2_draw_bent), hundredths of a code, rounded both ways */
+        const float ox = uvm2_bent_off_x * 100.f;
+        c->curve_x = (int32_t)(ox < 0.f ? ox - 0.5f : ox + 0.5f);
+        c->curve_y = uvm2_bent_off_y;
+    }
+    c->size_x  = uvm2_screen_size_x;
+    c->size_y  = uvm2_screen_size_y;
+    c->pos_x   = uvm2_screen_pos_x;
+    c->pos_y   = uvm2_screen_pos_y;
     for (int k = 0; k < UVM2_STAGE_SLOTS; k++)
         for (int i = 0; i < 4; i++) c->stage[k][i] = uvm2_stage[k][i];
 }
@@ -349,8 +362,18 @@ UVM2_COLD void uvm2_config_apply(const struct uvm2_config *c)
 #endif
     /* ZERO IS "AN OLD FILE", as with the holds above: a shape of 0 means nothing was saved. */
     if (c->aspect_q8 > 0) uvm2_screen_aspect_q8 = c->aspect_q8;
-    if (c->win_x > 0)     uvm2_screen_win_x = c->win_x;
-    if (c->win_y > 0)     uvm2_screen_win_y = c->win_y;
+    /* WIN X / WIN Y ARE NO LONGER READ (v1.5.2): SIZE X / SIZE Y replaced them on the screen,
+     * and a window kept from an old file would go on fitting pictures to a tube the size
+     * setting is already scaling. The fields stay in the file and in the struct (the BIOS's
+     * contract is the struct's order). */
+    if (c->cal2) {
+        uvm2_bent_off_x = (float)c->curve_x / 100.f;
+        uvm2_bent_off_y = (int)c->curve_y;
+        uvm2_screen_size_x = c->size_x >= UVM2_SCREEN_SIZE_MIN && c->size_x <= UVM2_SCREEN_SIZE_MAX ? c->size_x : UVM2_STAGE_UNIT;
+        uvm2_screen_size_y = c->size_y >= UVM2_SCREEN_SIZE_MIN && c->size_y <= UVM2_SCREEN_SIZE_MAX ? c->size_y : UVM2_STAGE_UNIT;
+        uvm2_screen_pos_x = c->pos_x >= -UVM2_SCREEN_POS_MAX && c->pos_x <= UVM2_SCREEN_POS_MAX ? c->pos_x : 0;
+        uvm2_screen_pos_y = c->pos_y >= -UVM2_SCREEN_POS_MAX && c->pos_y <= UVM2_SCREEN_POS_MAX ? c->pos_y : 0;
+    }
     if (c->bright_pct >= UVM2_BRIGHT_MIN && c->bright_pct <= UVM2_BRIGHT_MAX)
         uvm2_setting_bright = c->bright_pct;
     /* 0 is "an old file": the map stays as wired. Anything that is not a map is refused. */

@@ -124,6 +124,20 @@ struct uvm2_config {
      * in device units, one row per overlay (uvm2_draw.h, uvm2_stage). Appended like the
      * others; a 0 width or height, from a file without them, is 1000. */
     int32_t stage[4][4];
+    /* THE CALIBRATION SCREEN OF v1.5.2: a page per setting (uvm2_wizard.c). Appended like the
+     * others; `cal2` says they were saved, so a file written before them (cal2 0) leaves every
+     * one of them at its default rather than reading zeros as values.
+     *   curve_x, curve_y: where a curve lands against a straight stroke -- uvm2_bent_off_x and
+     *     uvm2_bent_off_y (uvm2_draw.c), both in hundredths of a DAC code. The per-board
+     *     defaults are right on our consoles and wrong on others: a tester's Atari logo came
+     *     apart at its curves (2026-12-21).
+     *   size_x, size_y: the whole picture's size on this tube, per mille, every game alike
+     *     (they replace WIN X / WIN Y, no longer on the screen); pos_x, pos_y: where it sits,
+     *     device units. Applied under each game's own stage (uvm2_draw.c, uvm2_stage_refresh). */
+    int32_t cal2;
+    int32_t curve_x, curve_y;
+    int32_t size_x, size_y;
+    int32_t pos_x, pos_y;
 };
 extern volatile int32_t uvm2_setting_hz, uvm2_setting_menu, uvm2_setting_rotate;
 /* The refresh the game was built for (UVM2_HZ; 50 when that is 0 or unset): what
@@ -142,6 +156,11 @@ extern volatile int32_t uvm2_setting_audio_usb;
 extern volatile int32_t uvm2_setting_usb_volume;
 /* The screen's shape (see aspect_q8 above), for vpy3d to read. Defaults 256, 15500, 15500. */
 extern volatile int32_t uvm2_screen_aspect_q8, uvm2_screen_win_x, uvm2_screen_win_y;
+/* The console's picture size (per mille) and position (device units): see size_x above. */
+extern volatile int32_t uvm2_screen_size_x, uvm2_screen_size_y, uvm2_screen_pos_x, uvm2_screen_pos_y;
+#define UVM2_SCREEN_SIZE_MIN 500
+#define UVM2_SCREEN_SIZE_MAX 1500
+#define UVM2_SCREEN_POS_MAX  64
 
 /* WHICH OF ITS OWN SETTINGS THIS GAME USES. Beam calibration belongs to the CONSOLE and is
  * shared; this is what belongs to the game, and each one declares only what it has — so

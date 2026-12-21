@@ -306,6 +306,97 @@ UVM2_COLD static void stage_ref_pattern(const int16_t *r)
         }
     }
 }
+struct uvm2_config uvm2_wizard_cfg;
+volatile int uvm2_wizard_page;
+
+/* ── THE PAGES (v1.5.2) ──────────────────────────────────────────────────────────────────
+ *
+ * One setting a page, each with a picture where its error is plain to see (Daniel, 2026-12-21:
+ * "que el ajuste sea obvio"), instead of nine numbers over one figure. The readout at the
+ * bottom says the page, its name and its value. */
+#define PAGE_READ_Y   (-104)    /* the readout's top */
+#define PAGE_LEFT     (-112)
+
+/* ZERO: a row of text between two lines. A zero reference wrong for this console adds the same
+ * velocity to every ramp, and a row of short strokes run without a re-zero shows it: the
+ * letters lean, and the row climbs or sinks against the two long lines (one ramp each, which
+ * barely carry the offset). Right when the text runs level and centred between them. */
+#define ZP_HALF       100       /* the lines' half length */
+#define ZP_GAP        7         /* each line above and below the row's middle: half TEXT 3's 9 units, and 2 clear */
+UVM2_COLD static void page_zero(int bright)
+{
+    uvm2_draw_move_abs(-ZP_HALF, ZP_GAP);
+    uvm2_draw_delta(2 * ZP_HALF, 0);
+    uvm2_draw_move_abs(-ZP_HALF, -ZP_GAP);
+    uvm2_draw_delta(2 * ZP_HALF, 0);
+    /* uvm2_print_text's y is the box top; TEXT 3 is 9 units tall: its middle on 0 */
+    uvm2_print_text_chained(-ZP_HALF + 6, 4, "1 DBC 0025350 HIGH", TEXT, bright);
+}
+
+/* TAIL: two squares of the same size, one of 4 long strokes, one of 48 short ones. A wrong
+ * tail adds or takes the same bit at the end of every stroke, so the short-stroke square comes
+ * out larger or smaller and does not close; the long one hardly moves. Right when the two lie
+ * on each other. */
+#define TP_CY         10
+#define TP_SHORT      12        /* strokes per side of the second square */
+UVM2_COLD static void page_tail(void)
+{
+    square(0, TP_CY, 1);
+    square(0, TP_CY, TP_SHORT);
+}
+
+/* CURVES: a stadium -- two straight sides and two half circles -- drawn as one curve, as the
+ * menu draws its logos, and the straight sides again as plain strokes. A curve that lands
+ * short or long of where a stroke lands opens the stadium at its joins and lifts its sides off
+ * the strokes. CURVE X moves its landing across, CURVE Y up and down: right when the outline
+ * closes and its sides lie on the strokes. The figure of the curves' own tuning (ENCAJE's
+ * stadium, hardware/pitrex/encaje). */
+#define CP_HALF       50        /* the straight sides' half length */
+#define CP_R          30        /* the half circles' radius */
+#define CP_CY         12
+#define CP_ARC        12        /* points per half circle */
+#define CP_TICK       20        /* the strokes that end on it */
+UVM2_COLD static void page_curves(void)
+{
+    float x[2 * CP_ARC + 3], y[2 * CP_ARC + 3];
+    int n = 0;
+    const float pi = 3.14159265f;
+    x[n] = -CP_HALF; y[n++] = CP_CY + CP_R;                       /* top left, clockwise */
+    for (int k = 0; k <= CP_ARC; k++) {                           /* the right half circle, top to bottom */
+        const float a = pi / 2.f - pi * (float)k / (float)CP_ARC;
+        x[n] = CP_HALF + CP_R * uvm2_fcos(a); y[n++] = CP_CY + CP_R * uvm2_fsin(a);
+    }
+    for (int k = 0; k <= CP_ARC; k++) {                           /* the left one, bottom to top */
+        const float a = -pi / 2.f - pi * (float)k / (float)CP_ARC;
+        x[n] = -CP_HALF + CP_R * uvm2_fcos(a); y[n++] = CP_CY + CP_R * uvm2_fsin(a);
+    }
+    uvm2_draw_curve(x, y, n);
+    /* STROKES THAT END ON THE CURVE, the Atari logo's fault (its feet, curves, came apart from its
+     * trunk, strokes): from outside, each straight stroke stops exactly where the curve should
+     * pass -- the two ends across, the two sides' middles up and down. A gap or a stroke run
+     * through the line at a join is the curve landing off the strokes. */
+    uvm2_draw_move_abs(-CP_HALF - CP_R - CP_TICK, CP_CY); uvm2_draw_delta(CP_TICK, 0);
+    uvm2_draw_move_abs( CP_HALF + CP_R + CP_TICK, CP_CY); uvm2_draw_delta(-CP_TICK, 0);
+    uvm2_draw_move_abs(0, CP_CY + CP_R + CP_TICK);         uvm2_draw_delta(0, -CP_TICK);
+    uvm2_draw_move_abs(0, CP_CY - CP_R - CP_TICK);         uvm2_draw_delta(0, CP_TICK);
+}
+
+/* SIZE AND POSITION: a frame at the edges of what the tube shows on a console in adjustment
+ * (UVM2_VIEW_REF_WIN_X/Y, measured by photograph), a cross at the middle. SIZE X / SIZE Y until
+ * the frame just touches the tube's edges, POS X / POS Y until it sits even on both sides. It
+ * is drawn through the console's size and position like everything else, so it moves with
+ * them. */
+#define DEFL_PER_DEV  127       /* deflection units in a device unit (VS_Q4 in sdk_rp2350.c) */
+#define SP_CROSS      10
+UVM2_COLD static void page_frame(void)
+{
+    const int wx = UVM2_VIEW_REF_WIN_X / DEFL_PER_DEV, wy = UVM2_VIEW_REF_WIN_Y / DEFL_PER_DEV;
+    uvm2_draw_move_abs(-wx, -wy);
+    uvm2_draw_delta(2 * wx, 0); uvm2_draw_delta(0, 2 * wy); uvm2_draw_delta(-2 * wx, 0); uvm2_draw_delta(0, -2 * wy);
+    uvm2_draw_move_abs(-SP_CROSS, 0); uvm2_draw_delta(2 * SP_CROSS, 0);
+    uvm2_draw_move_abs(0, -SP_CROSS); uvm2_draw_delta(0, 2 * SP_CROSS);
+}
+
 #define FIG_AUTO 0
 #define FIG_TEXT 1
 #define FIG_WHEEL 2
@@ -323,7 +414,10 @@ UVM2_COLD static void stage_ref_pattern(const int16_t *r)
  * it. */
 UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
 {
-    struct uvm2_config c;
+    /* c IS uvm2_wizard_cfg, at a fixed address and not on the stack, so wifimem.py can set a
+     * value from the network (uvm2_wizard_cfg+<offset>) and a page be tuned by camera without
+     * the stick; uvm2_wizard_page is the page. One wizard runs at a time. */
+#define c uvm2_wizard_cfg
     uvm2_config_current(&c);
 
     /* THE PARAMETERS, TAKEN FROM A REFERENCE GAME AND NOT DEDUCED BY ME.
@@ -356,24 +450,26 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
     /* Twenty: STAGE's four took sixteen to exactly full again. */
     struct field fields[20];
     int n = 0;
-    fields[n++] = (struct field){ "ZERO",   &c.zero,       0, 255, 1 };
-    fields[n++] = (struct field){ "BRIGHT", &c.bright,     0, 127, 1 };
-    fields[n++] = (struct field){ "SCALE",  &c.scale,   80, 400, 1 };
+    /* THE PAGES (v1.5.2): the console's seven, in the order they are best set -- the zero
+     * first (everything leans on it), then the tail, the curves, and last the picture's size and
+     * place. BRIGHT, SCALE, ASPECT and WIN X / Y are no longer shown: they keep the values they
+     * have and are saved as they are. The instructions are the caller's (calibra shows them first). */
+    if (c.size_x < UVM2_SCREEN_SIZE_MIN || c.size_x > UVM2_SCREEN_SIZE_MAX) c.size_x = UVM2_STAGE_UNIT;
+    if (c.size_y < UVM2_SCREEN_SIZE_MIN || c.size_y > UVM2_SCREEN_SIZE_MAX) c.size_y = UVM2_STAGE_UNIT;
+    c.cal2 = 1;
+    fields[n++] = (struct field){ "ZERO",    &c.zero,      0, 255, 1 };
     /* TAIL's ceiling is TWICE THE MEASURED VALUE, not 512. The default is 640 (2.5 E cycles,
      * T1_EXTRA_Q8 in ramp.rs, measured 2026-09-15), and with a ceiling of 512 the first touch
-     * of the stick clamped it to 512 — the calibration moved without anyone asking, and it
-     * could never be put back. Reported on the console 2026-09-28: "tail no sube de 512". */
-    fields[n++] = (struct field){ "TAIL",   &c.t1_tail_q8, -512, 1280, 8 };
-    /* THE SCREEN'S SHAPE (see shape_pattern). Ranges: an aspect a quarter either side of 1:1
-     * is already a console far out of adjustment; the window from a little over half the
-     * composed square to the edge of what the DAC reaches. */
-    fields[n++] = (struct field){ "ASPECT", &c.aspect_q8,  192, 320, 2 };
-    fields[n++] = (struct field){ "WIN X",  &c.win_x,     8000, 24000, 250 };
-    fields[n++] = (struct field){ "WIN Y",  &c.win_y,     8000, 24000, 250 };
-    /* A LOCAL, ON PURPOSE. uvm2_config_apply and uvm2_config_save only ever see `c`, so a
-     * field pointing here moves like the others and is gone when the screen closes. */
-    int32_t figsel = FIG_AUTO;
-    fields[n++] = (struct field){ "FIGURE", &figsel,       0, 3, 1, LBL_FIGURE };
+     * of the stick clamped it to 512 -- reported on the console 2026-09-28. */
+    fields[n++] = (struct field){ "TAIL",    &c.t1_tail_q8, -512, 1280, 8 };
+    /* the curves' landing, hundredths of a code: the per-board values found on our consoles
+     * are a few tens either way (uvm2_draw.c, uvm2_bent_off_y's notes) */
+    fields[n++] = (struct field){ "CURVE X", &c.curve_x,  -300, 300, 2 };
+    fields[n++] = (struct field){ "CURVE Y", &c.curve_y,  -300, 300, 2 };
+    fields[n++] = (struct field){ "SIZE X",  &c.size_x,   UVM2_SCREEN_SIZE_MIN, UVM2_SCREEN_SIZE_MAX, 5 };
+    fields[n++] = (struct field){ "SIZE Y",  &c.size_y,   UVM2_SCREEN_SIZE_MIN, UVM2_SCREEN_SIZE_MAX, 5 };
+    fields[n++] = (struct field){ "POS X",   &c.pos_x,    -UVM2_SCREEN_POS_MAX, UVM2_SCREEN_POS_MAX, 1 };
+    fields[n++] = (struct field){ "POS Y",   &c.pos_y,    -UVM2_SCREEN_POS_MAX, UVM2_SCREEN_POS_MAX, 1 };
     {
         const unsigned mine = uvm2_config_game_settings();
         /* ROTATE: the screen is vertical and quite a few arcade machines are horizontal. It
@@ -402,7 +498,9 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
             fields[n++] = (struct field){ "STAGE Y", &st[3], -UVM2_STAGE_OFF_MAX, UVM2_STAGE_OFF_MAX, 1 };
         }
     }
-    int sel = 0, saved = 0;
+    int saved = 0;
+#define sel uvm2_wizard_page
+    sel = 0;
     /* THE STICK'S REST POSITION IS NOT ZERO, AND ASSUMING IT WAS BROKE THIS SCREEN.
      *
      * Reported on the console 2026-09-29: "push down, and pressing down again does not move
@@ -434,33 +532,15 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
         uvm2_frame_begin();
         uvm2_draw_intensity(c.bright);
 
-        /* WHAT IS DRAWN, and FIGURE decides it before anything else does.
-         *
-         * AUTO is what this always did: the zero field brings up its own rows of text and
-         * everything else gets the wheel, or the game's own figure. The other three force
-         * one, which is the point -- Daniel, calibrating on the console: "zero solo alinea
-         * texto. tendriamos que tener un boton que cambia de texto a los circulos, asi
-         * podemos ver que hace la calibracion en ambos."
-         *
-         * That is not a convenience. ONE ZERO CANNOT SERVE TWO SCALES: the text and the
-         * rings are two scales far apart -- the rings alone run from 180 to 1668. A setting
-         * judged on one of them is a setting judged on a third of the picture, which is
-         * exactly what "se centra el del test, luego en el juego la cosa cambia" is. Button
-         * 1 cycles this, so the same value can be seen on both without leaving the field. */
-        if (figsel == FIG_RINGS) {
-            rings_pattern();
-        } else if (figsel == FIG_TEXT) {
-            zero_pattern(c.bright);
-        } else if (figsel == FIG_WHEEL) {
-            wheel(-50, 38);
-            square( 70, 60,  1);
-            square( 70, 10, 10);
-        } else if (fields[sel].value == &c.zero) {
-            zero_pattern(c.bright);       /* the zero's own pattern, whatever the game passed */
-        } else if (fields[sel].value == &c.aspect_q8 || fields[sel].value == &c.win_x ||
-                   fields[sel].value == &c.win_y) {
-            shape_pattern(c.aspect_q8, c.win_x, c.win_y);   /* the shape's own pattern */
-        } else if (fields[sel].name[0] == 'S' && fields[sel].name[1] == 'T') {
+        /* WHAT IS DRAWN: the page's own picture (v1.5.2). The game's settings that follow the
+         * console's pages show the game's figure, or the stage's playfield while a STAGE value
+         * is the page. */
+        const volatile int32_t *const pv = fields[sel].value;
+        if (pv == &c.zero)                           page_zero(c.bright);
+        else if (pv == &c.t1_tail_q8)                     page_tail();
+        else if (pv == &c.curve_x || pv == &c.curve_y)    page_curves();
+        else if (pv == &c.size_x || pv == &c.size_y || pv == &c.pos_x || pv == &c.pos_y) page_frame();
+        else if (fields[sel].name[0] == 'S' && fields[sel].name[1] == 'T') {
             /* THE STAGE: the edge of the game's own screen (its declared field: an overlay is
              * cut to the cabinet's screen, so that is the first thing to line up), and the
              * game's playfield on it if it registered one; with neither, the frame. */
@@ -475,30 +555,26 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
             }
             if (ref) stage_ref_pattern(ref);
             else if (!box && figure) figure();
-            else if (!box) shape_pattern(c.aspect_q8, c.win_x, c.win_y);
-        } else if (figure) {
-            figure();                     /* the game's, see above */
-        } else {
-            /* The wheel, and beside it the two squares — 4 strokes against 40 — which
-             * separate the fixed per-stroke term from the scale. */
-            wheel(-50, 38);
-            square( 70, 60,  1);
-            square( 70, 10, 10);
-        }
+            else if (!box) page_frame();
+        } else if (figure) figure();
+        else page_frame();
 
-        /* WITH THE RINGS, ONE LINE AND A READOUT. Five rows of text across a figure that
-         * fills the screen is five rows of text the figure has to be judged through, and the
-         * whole point of this pattern is to look at it. The selected field still moves and
-         * still shows its value; the rest is out of the way until the figure changes back.
-         *
-         * THE SECOND LINE IS THE ONE THAT MATTERS. Fifty rings is 800 vectors, more than a
-         * frame holds, and so is the real explosion. `C` is what the list costs in cycles and
-         * `FIT`/`OVER` whether the last frame was replayed whole. Deformed geometry and a
-         * list drawn a piece at a time look alike on a television and have nothing else in
-         * common, so the answer is on the screen rather than in an argument. */
-        if (figsel == FIG_RINGS) {
+        /* THE READOUT: "3/9 CURVE X -12" -- the page, its name, its value (the word, for a
+         * switch). By hand: the SDK has no printf, and pulling it
+         * in for this would cost 20 KB for a few numbers. */
+        {
             char line[28];
             int p = 0;
+            {
+                int v = sel + 1, k = 0; char d[4];
+                do { d[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 3);
+                while (k) line[p++] = d[--k];
+                line[p++] = '/';
+                v = n; k = 0;
+                do { d[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 3);
+                while (k) line[p++] = d[--k];
+                line[p++] = ' ';
+            }
             for (const char *t = fields[sel].name; *t; t++) line[p++] = *t;
             line[p++] = ' ';
             int32_t v = *fields[sel].value;
@@ -511,52 +587,7 @@ UVM2_COLD int uvm2_config_wizard_with(void (*figure)(void))
                 while (k) line[p++] = d[--k];
             }
             line[p] = 0;
-            uvm2_print_text(-112, -102, line, TEXT, c.bright);   /* y is the box TOP; 9 tall at TEXT 3 */
-
-            char st[28];
-            p = 0;
-            st[0] = 'C'; st[1] = ' '; p = 2;
-            uint32_t cy2 = uvm2_list_cycles();
-            char d[10]; int k = 0;
-            do { d[k++] = (char)('0' + cy2 % 10u); cy2 /= 10u; } while (cy2 && k < 9);
-            while (k) st[p++] = d[--k];
-            st[p++] = ' ';
-            for (const char *t = uvm2_refresh_fits() ? "FIT" : "OVER"; *t; t++) st[p++] = *t;
-            st[p] = 0;
-            uvm2_print_text(-112, -116, st, TEXT, c.bright);     /* bottoms at -125, inside +-127 */
-            uvm2_frame_end();
-            goto input;
-        }
-
-        /* A WINDOW, NOT THE WHOLE LIST, like dkong's menu: with the game settings it is up to
-         * seven lines, and at 26 units per step from -18 the list ran off the bottom of the
-         * screen — you saw four and a half. VISIBLE of them are shown with the selected one
-         * centred, and the letter size drops to something that fits. */
-        int first = sel - VISIBLE / 2;
-        if (first > n - VISIBLE) first = n - VISIBLE;
-        if (first < 0) first = 0;
-        for (int w = 0; w < VISIBLE && first + w < n; w++) {
-            const int i = first + w;
-            char line[24];
-            int p = 0;
-            line[p++] = (i == sel) ? '>' : ' ';
-            for (const char *s = fields[i].name; *s; s++) line[p++] = *s;
-            line[p++] = ' ';
-            /* The value, by hand: the SDK has no printf and pulling it in for this would cost
-             * 20 KB of flash for four numbers. A field with `labels` draws the word instead;
-             * the range check is the labels' bound, so a value out of range falls back to the
-             * digits rather than reading past the table. */
-            int32_t v = *fields[i].value;
-            if (fields[i].labels && v >= fields[i].min && v <= fields[i].max) {
-                for (const char *s = fields[i].labels[v - fields[i].min]; *s; s++) line[p++] = *s;
-            } else {
-                if (v < 0) { line[p++] = '-'; v = -v; }
-                char d[8]; int k = 0;
-                do { d[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 7);
-                while (k) line[p++] = d[--k];
-            }
-            line[p] = 0;
-            uvm2_print_text(-112, -22 - w * STEP, line, TEXT, c.bright);
+            uvm2_print_text(PAGE_LEFT, PAGE_READ_Y, line, TEXT, c.bright);
         }
         uvm2_frame_end();
 
@@ -628,9 +659,6 @@ input: ;   /* the empty statement: before C23 a label cannot sit on a declaratio
         }
 
 after_input:
-        /* BUTTON 1 CYCLES THE FIGURE. On an edge like everything else here: the loop runs at
-         * 50 Hz and a finger does not. */
-        if (pressed & 0x01) figsel = (figsel + 1) & 3;
 
         if (pressed & 0x08) {           /* button 4: save and exit */
             /* CORE 1 IS NOT STOPPED HERE, AND THIS COMMENT USED TO LIE.
@@ -651,6 +679,9 @@ after_input:
     }
     return saved;
 }
+
+#undef c
+#undef sel
 
 UVM2_COLD int uvm2_config_wizard(void) { return uvm2_config_wizard_with(0); }
 
