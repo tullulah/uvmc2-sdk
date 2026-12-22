@@ -472,12 +472,13 @@ static void mux_sample(uint8_t channel, uint32_t delay)
  * re-zeroes; the menu, built before 9a8e5f3, drew right on the same card). Found on the console
  * 2026-12-18 by bisecting the SDK and then each of 9a8e5f3's two switches: latch_drop 0 still
  * broken, close_first 0 clean. The Zero 2's measurement that chose 1 stands for the Zero 2. */
+/* AND NOT ON THE ZERO 2 EITHER (2026-12-22). Its menu's list and the Zero 1's, read over the WiFi
+ * on one card, differed only here: the Zero 2 made a third of a DAC step out of 1 then 0 for 3
+ * cycles, and its calibration's `zero` went in jumps (each unit 0.13 of a step, through a choice
+ * of patterns). With 0 and the same `zero` as the Zero 1 (87), set live, its text came out as
+ * straight as the Zero 1's. One way on both boards. */
 #ifndef UVM2_ZERO_CLOSE_FIRST
-#  if defined(UVM2_PITREX) && defined(__ARM_ARCH) && __ARM_ARCH >= 7
-#    define UVM2_ZERO_CLOSE_FIRST 1
-#  else
-#    define UVM2_ZERO_CLOSE_FIRST 0
-#  endif
+#  define UVM2_ZERO_CLOSE_FIRST 0
 #endif
 volatile int32_t uvm2_zero_close_first = UVM2_ZERO_CLOSE_FIRST;
 /* WHAT THE CAPTURED ORDER LEAVES IN THE REFERENCE, as a DAC value. There the capacitor sits
