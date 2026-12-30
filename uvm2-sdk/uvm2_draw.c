@@ -5237,7 +5237,9 @@ volatile float uvm2_bent_steep_max = 4.f;   /* 4 since 2026-12-17: faster and cl
  * cycles, every frame over) sets it higher while it draws that much. */
 volatile float uvm2_bent_speed = 1.f;
 #define BENT_STEEP_MAX (uvm2_bent_steep_max > BENT_STEEP ? uvm2_bent_steep_max : BENT_STEEP)
+#ifndef BENT_MAX                    /* the debug cartridge's BIOS builds it smaller (its build.rs) */
 #define BENT_MAX   1024             /* points: a baked bezier at ~1.5 units a point (ENCAJE's knot, ~1600 units, cut short at 256) */
+#endif
 #define BENT_SEG_MAX 256            /* segments: ENCAJE's knot needs ~70 and the rest was dropped at 64 */
 #define BENT_TURN 0.3f              /* units: a turn smaller than this does not show */
 /* BENT_LOCK: units a segment may be carried off its path by RULE 2. Once X has gone negative it

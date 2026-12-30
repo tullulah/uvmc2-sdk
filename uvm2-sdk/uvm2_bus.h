@@ -144,8 +144,9 @@ static inline uint32_t uvm2_pitrex_cpuid(void)
 /* The bus word for ONE write to the VIA, built from the 12 bits (reg<<8 | data) of a list
  * command. THE LIST IS THE SAME on both boards; only this changes.
  *   UVM2:                data on GP0-7, A0-A13 on GP8-21, A14/A15 on GP24/25.
- *   Vectrex Studio cart: A0-A14 on GP4-18, A15 on GP19, data on GP21-28 (board.rs). */
-#ifdef UVM2_BIOS
+ *   Vectrex Studio cart: A0-A14 on GP4-18, A15 on GP19, data on GP21-28 (board.rs).
+ *   Vectrex Studio cart v2: the UVM2's pins, so the UVM2's word (UVM2_BIOS_UVMC2_PINS). */
+#if defined(UVM2_BIOS) && !defined(UVM2_BIOS_UVMC2_PINS)
 #define UVM2_VIA_WORD(out) \
     (((0xD000u | (((out) >> 8) & 0xFu)) << 4) | (((out) & 0xFFu) << 21))
 #else
