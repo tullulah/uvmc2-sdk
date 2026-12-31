@@ -1305,11 +1305,21 @@ int uvm2_draw_intensity_current(void) { return s_z_req; }
  * has the drawing and not the settings still links. */
 volatile int32_t uvm2_setting_bright = 100;
 
+/* uvm2_bright_low: a game's own, 0 = off. Every brightness it asks for is raised from below: 0 would become this,
+ * 127 stays, the rest in between, and under 16 it goes down to nothing, so that a fade ends in the dark. For a picture
+ * with a lot in it drawn dim: to see that, the console's knob has to go so far up that the beam shows where it
+ * travels dark (Slug, 2026-12-31: distances at 20 to 34; 60 by eye). */
+volatile int uvm2_bright_low;
+
 void uvm2_draw_intensity(int brightness)
 {
     if (brightness < 0)   brightness = 0;
     if (brightness > 127) brightness = 127;
     s_z_req = brightness;                 /* what the game asked for: what config reads */
+    if (uvm2_bright_low > 0 && brightness > 0 && brightness < 127) {
+        const int up = uvm2_bright_low + brightness * (127 - uvm2_bright_low) / 127;
+        brightness = brightness < 16 ? up * brightness / 16 : up;
+    }
     if (uvm2_setting_bright != 100) {
         brightness = (brightness * (int)uvm2_setting_bright + 50) / 100;
         if (brightness > 127) brightness = 127;
@@ -4684,6 +4694,11 @@ void uvm2_draw_curves_long(void)
 {
     uvm2_curve_bent = 1;
 }
+extern volatile int uvm2_bent_fast;
+void uvm2_draw_curves_fast(void)
+{
+    uvm2_curve_bent = 1, uvm2_bent_fast = 1;
+}
 /* uvm2_curve_autodir: an OPEN curve with more of its travel going down the tube than up is
  * drawn from its last point to its first (0 on the PiTrex, 1 on the UVMC2). On the UVMC2 a negative Y code
  * stays on the DAC ~3x longer than a positive one (2026-12-16, curvebasic: a line drawn as a
@@ -5403,6 +5418,66 @@ static int bent_smooth(const float *x, const float *y, int n, float *ox, float *
     return m;
 }
 
+/* The jump to a curve's start (x, y: the point as it was given), the beam already out, and the zero
+ * reference the curve runs on. (*ax, *ay), the same point turned: where the beam really is */
+static __attribute__((noinline, optimize("Os"))) void bent_start(float x, float y, float kx, float ky, float *ax, float *ay)
+{
+    const float scale = DRAW_SCALE ? (float)DRAW_SCALE : CURVE_SCALE;
+    uvm2_draw_penup();
+    uvm2_draw_move_abs_q4(curve_round(x * 16.f), curve_round(y * 16.f));
+
+    /* where the beam is, units: where the jump really left it, its rates being whole numbers, and
+     * not where it was asked to go -- up to half a unit, another in every frame. The ledger (parked:
+     * vx_debt_park) has it since the last zero. */
+    {
+        int32_t ex = 0, ey = 0;
+        vx_debt_unpark();
+        vx_debt_take(1, 1, 8, &ex, &ey);            /* in 1/256 of a unit */
+        vx_debt_park();
+        *ax -= (float)ex / 256.f * scale / kx, *ay -= (float)ey / 256.f * scale / ky;
+    }
+    if (uvm2_bent_zero) {                           /* the beam blanked and the ramp stopped: the DAC is free */
+        bent_emit(UVM2_VIA_PORTA, 0u, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);        /* the channel chosen with the mux shut */
+        bent_emit(UVM2_VIA_PORTB, 0x82u, BENT_HOLD_CYCLES);
+        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+    }
+}
+
+/* After a curve, the beam out: the console as the SDK's strokes expect it */
+static __attribute__((noinline, optimize("Os"))) void bent_finish(void)
+{
+    if (uvm2_bent_zero) {
+        /* THE CARD'S ZERO BACK, WHOLE, before the reset. The curve loaded DAC 0 into the zero
+         * reference (above), and uvm2_draw_reset only catches it half way to the card's value --
+         * which is what the calibration was set against, but starting from where the LAST reset
+         * left it, not from 0. From 0 the first stroke after a curve ran on another zero: the
+         * menu's first row of text, drawn after its curves, sloped down to the right against a
+         * straight line drawn under it, and only that row (Zero 2, ZERO 6, 2026-12-21). */
+        bent_emit(UVM2_VIA_PORTA, (uint8_t)uvm2_zero_offset, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x82u, BENT_HOLD_CYCLES);
+        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+    }
+    vx_t1cl_forget();
+    uvm2_draw_invalidate();
+    uvm2_draw_reset();
+    curve_beam(0, 0);
+    s_rezero_owed = 1;
+}
+
+/* 1: every curve by fast_draw, after this function. THE DEFAULT WHERE IT HAS BEEN MEASURED, one board at a time,
+ * as every number of these curves: the PiTrex, both of its boards (2026-12-31, by camera; uvm2_bent_fast_xneg has
+ * what it took). Slug's title, frames a second: the first Zero 29.5 -> 36.7, the Zero 2 37.6 -> 48.6. The UVMC2 has
+ * not been seen with it: there it is uvm2_draw_curves_fast's to ask for. */
+#ifdef UVM2_PITREX
+volatile int uvm2_bent_fast = 1;
+#else
+volatile int uvm2_bent_fast;
+#endif
+static int fast_draw(const float *xi, const float *yi, float *px, float *py, int n, float kx, float ky, float *best, int16_t *from);
 int uvm2_draw_bent(const float *xi, const float *yi, int n)
 {
     if (n < 2) return 0;
@@ -5432,6 +5507,8 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
     const float step = UVM2_CURVE_STEP * (uvm2_bent_speed > 0.25f ? uvm2_bent_speed : 0.25f);   /* units a piece: speed and brightness */
     const float ox = BENT_OFF_X, oy = BENT_OFF_Y;
     const float lean = (1.f - ox) * P / (step * kx);        /* X's least leftward move a unit of Y, locked negative */
+    static int16_t lend[BENT_MAX];                          /* below: THE STRAIGHT STRETCHES */
+    if (uvm2_bent_fast && BEAM_VIA_SR) return fast_draw(xi, yi, px, py, n, kx, ky, cum, lend);
 
     /* THE SEGMENTS: [a, b] point indices, steep or flat */
     static int sa[BENT_SEG_MAX], sb[BENT_SEG_MAX], steep[BENT_SEG_MAX];
@@ -5440,7 +5517,6 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
      * uvm2_curve_straight_tol of the chord, at least 3 pieces long. Each is a segment of its own,
      * drawn by length (flat) whatever its angle, in long pieces (sP below); the segments around
      * stop at its ends. lend[k]: the stretch's last point if one starts at k, else -1. */
-    static int16_t lend[BENT_MAX];
     for (int k = 0; k < n; k++) lend[k] = -1;
     if (uvm2_curve_straight) {
         int i = 0;
@@ -5689,27 +5765,8 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
 
     extend_stroke_t1ch();
     curve_beam(0, UVM2_CURVE_BLANK);
-    uvm2_draw_penup();
-    uvm2_draw_move_abs_q4(curve_round(xi[0] * 16.f), curve_round(yi[0] * 16.f));
-
-    /* where the beam is, units: where the jump really left it, its rates being whole numbers, and
-     * not where it was asked to go -- up to half a unit, another in every frame. The ledger (parked:
-     * vx_debt_park) has it since the last zero. */
-    float ax = px[0], ay = py[0];
-    {
-        int32_t ex = 0, ey = 0;
-        vx_debt_unpark();
-        vx_debt_take(1, 1, 8, &ex, &ey);            /* in 1/256 of a unit */
-        vx_debt_park();
-        ax -= (float)ex / 256.f * scale / kx, ay -= (float)ey / 256.f * scale / ky;
-    }
-    if (uvm2_bent_zero) {                           /* the beam blanked and the ramp stopped: the DAC is free */
-        bent_emit(UVM2_VIA_PORTA, 0u, 0);
-        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);        /* the channel chosen with the mux shut */
-        bent_emit(UVM2_VIA_PORTB, 0x82u, BENT_HOLD_CYCLES);
-        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
-        bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
-    }
+    float ax = px[0], ay = py[0];                   /* where the beam is, units */
+    bent_start(xi[0], yi[0], kx, ky, &ax, &ay);
     const int dim = uvm2_bent_end_dim < 100 && zq > 0;
     int zdim = dim ? (zq * (uvm2_bent_end_dim < 0 ? 0 : uvm2_bent_end_dim) + 50) / 100 : zq, zlow = 0;
     int dac_neg = 0;                                /* the DAC's last code was negative */
@@ -5956,24 +6013,330 @@ int uvm2_draw_bent(const float *xi, const float *yi, int n)
     }
     s_portb = 0x81u;
     if (zlow || zcur != s_z) s_z_stale = 1;         /* the path ended at another Z: the next set_z rewrites */
-    if (uvm2_bent_zero) {
-        /* THE CARD'S ZERO BACK, WHOLE, before the reset. The curve loaded DAC 0 into the zero
-         * reference (above), and uvm2_draw_reset only catches it half way to the card's value --
-         * which is what the calibration was set against, but starting from where the LAST reset
-         * left it, not from 0. From 0 the first stroke after a curve ran on another zero: the
-         * menu's first row of text, drawn after its curves, sloped down to the right against a
-         * straight line drawn under it, and only that row (Zero 2, ZERO 6, 2026-12-21). */
-        bent_emit(UVM2_VIA_PORTA, (uint8_t)uvm2_zero_offset, 0);
-        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
-        bent_emit(UVM2_VIA_PORTB, 0x82u, BENT_HOLD_CYCLES);
-        bent_emit(UVM2_VIA_PORTB, 0x83u, 0);
-        bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+    bent_finish();
+    return pieces;
+}
+
+/* FAST CURVES (uvm2_draw_curves_fast): uvm2_draw_bent's path by its two rules, with its stops where they
+ * cost least. With uvm2_bent_fast at 0 every curve is drawn exactly as before.
+ * By Alberto Nanini.
+ *
+ * Where a curve's time goes: a circle of radius 40 on the UVMC2 (tools/uvm2_curve_cost). As above it takes
+ * 1544 cycles, and in 803 of them the beam is moving; along the 43 straight strokes that make one as round
+ * it moves for 468. A steep segment runs at the Y its flattest point allows, and goes on to where X needs
+ * four times Y's speed (uvm2_bent_steep_max): each side of the circle is one segment, its Y at 28 to 44
+ * codes. Cutting it sooner is one more stop, and from a ramp's end to the next one's start there are 37
+ * cycles: the beam arrives, goes out, Y loads, X loads. So, here:
+ *
+ *  1. WHERE TO STOP IS WORKED OUT, not met on the way (fast_cut): the least time in which the beam can
+ *     be at each point of the path, over every segment that may end there. A side is cut where a stop
+ *     costs less than going on that slowly.
+ *  2. Y IS WRITTEN 4 CYCLES AFTER T1 RUNS OUT, as between two chained strokes (uvm2_bent_fast_wait): the
+ *     ramp has shut by then (BENT_RAMP_TAIL), and only the light is still arriving. The hold's window and
+ *     the sign's pulse are waited for as above. The light takes ONE write of the shift register, while Y
+ *     loads: its bits hold the end of one segment (bent_end_lit) and the start of the next. 20 cycles in
+ *     place of 37.
+ *  3. T1 IS ARMED ONCE A SEGMENT, and a change of X is one write, not three.
+ *
+ * The same circle: 949 cycles, 437 of them moving, and one stop more. Every number that was measured on a
+ * console (tail, hold, pulse, offsets, end of the light) is used as it is above, but one: uvm2_bent_fast_xneg. */
+/* per cent MORE that a negative X moves the beam than a positive one, in a fast curve (uvm2_bent_xneg is 0.3, for the
+ * other way). By camera, the first Zero, 2026-12-31: at 0.3 every circle, of radius 8 to 38 and drawn either way round,
+ * ended to the left of where it began, by ~2 units the largest; at 2.7 all close. A whole picture held still (Slug's
+ * title) against the same one drawn the other way: 1.21 pixels apart on average at 0.3, 0.64 at 2.7, 1.08 at 4.3.
+ * Not it: uvm2_bent_fast_wait, 4 to 11, changes nothing; the tail is best at 2.9 and Y's offset at 0, as they were;
+ * X's offset at -0.65 closes the circles too, and slants long straight sides more. Why it is another number: open. */
+volatile float uvm2_bent_fast_xneg = 2.7f;
+static float fast_x(float code) { return code < 0.f ? code * (1.f + uvm2_bent_fast_xneg * 0.01f) : code; }
+/* segments drawn this way. It only counts up: at 0 it never ran */
+volatile uint32_t uvm2_bent_fast_segs;
+/* codes: the most that X and Y are asked for. Lower is slower, and brighter */
+volatile int uvm2_bent_fast_codes = (int)BENT_XMAX;
+/* cycles that fast_cut counts for a stop over those it takes (17 on the UVMC2, 21 on a PiTrex): fewer stops,
+ * fewer dots, a longer curve. By 200 random paths of a kind: at 0, circles have 12.5 stops where above they
+ * have 10; at 20, 10.6 for 1.5% more time; at 60, 8.9 for 9% more */
+volatile int uvm2_bent_fast_stop = 20;
+/* cycles from T1 running out to the next Y: 4, as between two chained strokes (vectrex-draw emit.rs). Were the
+ * ramp still open by then, X would take a step of the new Y: a hook at every stop. Then this has to be higher */
+volatile int uvm2_bent_fast_wait = 4;
+
+/* cycles from one look at X to the next: 2.75 units at BENT_XMAX, where a piece above is up to 4.5 */
+#define FAST_PIECE  4
+/* the same on a straight segment, where X changes only for its rounding: half a code for so long is 0.08 units */
+#define FAST_LINE   24
+/* |dx/dy| a by-height segment may reach: uvm2_bent_steep_max's first value. Y's code is still ~7 */
+#define FAST_STEEP  16.f
+/* the tangent of the sharpest turn drawn without a stop: 45 degrees, as uvm2_curve_corner */
+#define FAST_CORNER 1.f
+/* units a point may be off the line its neighbors make, and be left out: 0.06, which the camera could not tell
+ * from 0.12 (uvm2_bent_tol) */
+#define FAST_THIN   (0.5f * BENT_TOL)
+/* cycles: the longest segment (T1 counts 255 in one byte) and the shortest, as above */
+#define FAST_LONG   250.f
+#define FAST_SHORT  (2.f + BENT_RAMP_TAIL)
+/* cycles into a ramp when the beam is lit. Above they are 4, at half the speed: as far, gone dark */
+#define FAST_LIGHT  2u
+/* cycles: 2700 units, so a coordinate gone wrong. It must not hang a frame */
+#define FAST_MOST   4000
+
+/* fast_cut is where the processor's time goes, and stays at -O3. The rest took 8 KB of SRAM so, its loops
+ * unrolled, and takes 3 */
+#define FAST_SMALL __attribute__((noinline, optimize("Os"))) static
+
+/* THE STRAIGHT LINES from a point that pass within `tol` of every point after it: the ones between two
+ * directions, l and r, which each new point brings closer. far: how far the last point was, squared.
+ * fast_fan is 1 if a line to (cx, cy) is one of them, and then that point is one more to pass by. One
+ * look a point, where trying the chord against all the points before would be one look for each. */
+typedef struct { float lx, ly, rx, ry, far; } fast_fan_t;
+static inline __attribute__((always_inline)) int fast_fan(fast_fan_t *f, float cx, float cy, float tol)
+{
+    const float d2 = cx * cx + cy * cy;
+    if (d2 <= f->far || cx * f->ly < cy * f->lx || f->rx * cy < f->ry * cx) return 0;
+    f->far = d2;
+    if (d2 > tol * tol) {
+        const float s = __builtin_sqrtf(d2 - tol * tol);
+        const float lx = cx * s - cy * tol, ly = cy * s + cx * tol, rx = cx * s + cy * tol, ry = cy * s - cx * tol;
+        const int none = f->lx == 0.f && f->ly == 0.f;
+        if (none || lx * f->ly > ly * f->lx) f->lx = lx, f->ly = ly;
+        if (none || f->rx * ry > f->ry * rx) f->rx = rx, f->ry = ry;
     }
-    vx_t1cl_forget();
-    uvm2_draw_invalidate();
-    uvm2_draw_reset();
-    curve_beam(0, 0);
-    s_rezero_owed = 1;
+    return 1;
+}
+
+/* The points that say nothing are left out: those within FAST_THIN of the line between their neighbors, and
+ * one on top of another. A bezier comes with a point every 1.5 units, and on a circle of radius 40 every
+ * second one is enough. Returns how many are left. */
+FAST_SMALL int fast_thin(float *px, float *py, int n)
+{
+    const fast_fan_t whole = { 0.f, 0.f, 0.f, 0.f, FAST_THIN * FAST_THIN };
+    fast_fan_t f = whole;
+    int m = 0, passed = 0;                          /* the last one kept; whether there are more after it */
+    for (int i = 1; i < n; ) {
+        if (fast_fan(&f, px[i] - px[m], py[i] - py[m], FAST_THIN)) passed = 1, i++;
+        else if (!passed) i++;                      /* on top of the one kept */
+        else m++, px[m] = px[i - 1], py[m] = py[i - 1], f = whole, passed = 0;   /* the path bends there. Again, from there */
+    }
+    if (passed || !m) m++;
+    px[m] = px[n - 1], py[m] = py[n - 1];
+    return m + 1;
+}
+
+/* THE CHEAPEST WAY ALONG THE PATH. best[k]: the least cycles in which the beam can be at point k.
+ * from[k], on the way: where the segment that ends at k begins; on return: where the one that begins at k
+ * ends. Times 2, and 1 more if it is drawn by length, one straight line.
+ * A segment stops being tried as soon as it costs a whole stop more than the best way to where it has got:
+ * from there on, stopping there is as good. So the time to work it out grows with the points, not with
+ * their square. */
+static void fast_cut(const float *px, const float *py, int n, float kx, float ky, float *best, int16_t *from)
+{
+    const float v = (float)uvm2_bent_fast_codes, wc = (float)bent_write_cycles(0);
+    /* from T1 running out to the next T1CH: the wait, Y, its window, X, T1CL */
+    const float stop = (float)(uvm2_bent_fast_wait + uvm2_bent_fast_stop) + (float)bent_write_cycles(BENT_HOLD_CYCLES) + 4.f * wc - BENT_RAMP_TAIL;
+    const float sign = (float)bent_write_cycles(BENT_SIGN_PULSE_CYCLES) - wc;       /* and X >= 0 after a negative Y */
+    const float lean = (1.f - BENT_OFF_X) / (v * kx), enough = 0.99f * stop;
+    best[0] = 0.f;
+    for (int i = 1; i < n; i++) best[i] = 1e9f, from[i] = (int16_t)(i * 2 - 1);
+    for (int i = 0; i < n - 1; i++) {
+        const float here = best[i] + stop;
+        /* by length: while every point the line passes is within BENT_TOL of it */
+        fast_fan_t f = { 0.f, 0.f, 0.f, 0.f, 0.f };
+        for (int j = i + 1; j < n; j++) {
+            const float dx = px[j] - px[i], dy = py[j] - py[i], w = __builtin_fabsf(dx) * kx, h = __builtin_fabsf(dy) * ky;
+            float t = (w > h ? w : h) / v;
+            if ((!fast_fan(&f, dx, dy, BENT_TOL) || t > FAST_LONG) && j > i + 1) break;
+            t = here + (dy >= 0.f || dx < 0.f ? 0.f : sign) + (t < FAST_SHORT ? FAST_SHORT : t);
+            if (t < best[j]) best[j] = t, from[j] = (int16_t)(i * 2 + 1);
+            else if (t > best[j] + enough) break;
+        }
+        /* by height: Y at one speed, the one X needs at the flattest point (most: X's speed over Y's) */
+        const int up = py[i + 1] > py[i];
+        const float start = here + (up || px[i + 1] < px[i] ? 0.f : sign);
+        float most = 1.f, high = 0.f, top = px[i], low = px[i], lock = 1e9f, bx = 0.f, by = 0.f;
+        for (int j = i + 1; j < n; j++) {
+            const float dx = px[j] - px[j - 1], dy = py[j] - py[j - 1], w = __builtin_fabsf(dx) * kx, h = __builtin_fabsf(dy) * ky;
+            if ((dy > 0.f) != up || w > FAST_STEEP * h) break;                       /* Y keeps its way, and X can follow */
+            if (j > i + 1 && __builtin_fabsf(bx * dy - by * dx) > FAST_CORNER * (bx * dx + by * dy)) break;
+            bx = dx, by = dy;
+            if (w > most * h) most = w / h;
+            if (px[j] < low) low = px[j];
+            else if (top - low > BENT_TURN && px[j] - low > BENT_TURN) break;        /* rule 2: left, and right again */
+            if (px[j] > top) top = low = px[j];
+            high += h;
+            const float q = px[j] + lean * most * high;                              /* rule 2's lean: BENT_LOCK */
+            if (q < lock || top - px[j] <= BENT_LOCK) lock = q;
+            else if (q - lock > BENT_LOCK) break;
+            float t = high * most / v;
+            if (t > FAST_LONG) break;
+            t = start + (t < FAST_SHORT ? FAST_SHORT : t);
+            if (t < best[j]) best[j] = t, from[j] = (int16_t)(i * 2);
+            else if (t > best[j] + enough) break;
+        }
+    }
+    for (int j = n - 1, f = from[j]; j > 0; ) {     /* back along it, turning it round */
+        const int i = f >> 1, before = i ? from[i] : 0;
+        from[i] = (int16_t)(j * 2 + (f & 1));
+        j = i, f = before;
+    }
+}
+
+/* T1 and Y's code for a segment that has dy (codes x cycles) to go and needs `need` / v cycles: both are whole
+ * numbers, so of the eight shortest times the one that ends nearest, a cycle more being worth 0.02 units */
+FAST_SMALL int fast_ramp(float need, float dy, float ky, int *yc)
+{
+    const float cycles = need / (float)uvm2_bent_fast_codes - BENT_RAMP_TAIL + 0.999f;
+    int first = cycles < 2.f ? 2 : (int)cycles, t1;
+    float least = 1e30f;
+    if (!(cycles < (float)FAST_MOST)) first = FAST_MOST, uvm2_bent_guard_hits++;
+    t1 = first, *yc = 0;
+    for (int t = first; t < first + 8; t++) {
+        const float T = (float)t + BENT_RAMP_TAIL;
+        const int c = curve_round(dy / T - BENT_OFF_Y);
+        const float off = __builtin_fabsf(((float)c + BENT_OFF_Y) * T - dy) + 0.02f * ky * (float)(t - first);
+        if (off < least) least = off, t1 = t, *yc = c;
+    }
+    return t1;
+}
+
+/* RULE 2 in a by-height segment, at the speed it really runs at (fast_cut went by the speed up to each point,
+ * and the whole segment runs at its slowest). lean: X's least leftward move a unit of Y, locked negative.
+ * Returns b, or the point to cut it at: where a beam gone negative could not follow the path any more,
+ * as above. A quarter more than BENT_LOCK, or T1's rounding would cut what fast_cut had let through.
+ * *right: up to this point X may not go negative yet, because the path goes right again or so straight on that
+ * the lean would show -- but not past where it leaves its rightmost for good. */
+FAST_SMALL int fast_rule2(const float *px, const float *py, int a, int b, float lean, int *right)
+{
+    float top = px[a], lock = 1e9f;
+    int turn = a, low = a;
+    for (int k = a + 1; k <= b; k++) {
+        const float q = px[k] + lean * __builtin_fabsf(py[k] - py[a]);
+        if (px[k] > top) top = px[k];
+        if (top - px[k] <= BENT_LOCK) turn = low = k, lock = q;
+        else if (q < lock) low = k, lock = q;
+        else if (q - lock > 1.25f * BENT_LOCK && low > a) return low;
+    }
+    float ahead = px[b], aheadq = px[b] + lean * __builtin_fabsf(py[b] - py[a]);
+    *right = a - 1;
+    for (int k = b - 1; k >= a; k--) {
+        const float q = px[k] + lean * __builtin_fabsf(py[k] - py[a]);
+        if (ahead - px[k] > BENT_TURN || aheadq - q > BENT_LOCK) { *right = k < turn ? k : turn; break; }
+        if (px[k] > ahead) ahead = px[k];
+        if (q > aheadq) aheadq = q;
+    }
+    return b;
+}
+
+/* The segments of fast_cut, the beam dark and at (ax, ay). Returns the pieces drawn */
+FAST_SMALL int fast_run(const float *px, const float *py, int n, int16_t *to, float kx, float ky, float ax, float ay)
+{
+    const float ox = BENT_OFF_X, oy = BENT_OFF_Y;
+    const uint32_t wc = bent_write_cycles(0), window = bent_write_cycles(BENT_HOLD_CYCLES), wait = (uint32_t)uvm2_bent_fast_wait;
+    uint32_t lit = 0u;                              /* cycles the beam stays lit after T1 runs out */
+    int pieces = 0;
+    for (int a = 0, b; a < n - 1; a = b) {
+        int line, t1, yc, right;
+        for (;;) {
+            b = to[a] >> 1;
+            /* from where the beam IS, so that nothing adds up; and by height only if there is height left:
+             * the segment before may have run a hair past its end */
+            const float dx = (px[b] - ax) * kx, dy = (py[b] - ay) * ky, w = __builtin_fabsf(dx), h = __builtin_fabsf(dy);
+            line = (to[a] & 1) || (py[b] > py[a] ? dy : -dy) < 0.1f * ky;
+            float most = 1.f;
+            for (int k = a; k < b && !line; k++) {
+                const float wk = __builtin_fabsf(px[k + 1] - px[k]) * kx, hk = __builtin_fabsf(py[k + 1] - py[k]) * ky;
+                if (wk > most * hk) most = wk / hk;
+            }
+            t1 = fast_ramp(line && w > h ? w : h * most, dy, ky, &yc);
+            right = a - 1;
+            if (!yc) line = 1;
+            if (line) break;
+            const int cut = fast_rule2(px, py, a, b, (1.f - ox) / __builtin_fabsf((float)yc + oy) * ky / kx, &right);
+            if (cut == b) break;
+            to[cut] = to[a], to[a] = (int16_t)(cut * 2);        /* and what is left is the next one */
+        }
+        const float T = (float)t1 + BENT_RAMP_TAIL, vy = (float)yc + oy;
+        const int up = py[b] > py[a], step = line ? FAST_LINE : FAST_PIECE;
+        uint32_t reg = UVM2_VIA_T1CH, val = 0u;     /* the last write: it goes out when it is known how long it stays */
+        int since = 0, was = 0, xneg = 0, k = a;
+        for (int now = 0, last = 0; !last; now += step) {
+            /* the piece that begins `now` cycles into the ramp: X for the beam to be, at its end, where the path
+             * is at the height it will have then. The last one ends the segment, and takes what is left */
+            const float rest = T - (float)now;
+            last = rest < 1.5f * (float)step + 1.f;
+            const float len = last ? rest : (float)step;
+            float tx = px[b];
+            if (!last && line) tx = ax + (px[b] - ax) * len / rest;
+            else if (!last) {
+                const float ty = ay + vy * len / ky;
+                while (k < b - 1 && (up ? py[k + 1] < ty : py[k + 1] > ty)) k++;
+                const float f = (ty - py[k]) / (py[k + 1] - py[k]);
+                tx = px[k] + (px[k + 1] - px[k]) * (f < 0.f ? 0.f : f > 1.f ? 1.f : f);
+            }
+            float want = (tx - ax) * kx / len - ox;
+            if (want < 0.f) want /= 1.f + uvm2_bent_fast_xneg * 0.01f;
+            int c = curve_round(want);
+            if (xneg && c > -1) c = -1;                              /* RULE 2: once negative, negative */
+            if (!xneg && c < 0 && !last && k <= right) c = 0;        /* and not before it may */
+            if (c > 127 || c < -127) c = c > 0 ? 127 : -127, uvm2_curve_clipped++;
+            if (c < 0) xneg = 1;
+            if (!now) {
+                /* THE STOP (2., above). X >= 0 after a negative Y waits for the sign's pulse */
+                const uint32_t pulse = yc < 0 && c >= 0 ? BENT_SIGN_PULSE_CYCLES : 0u;
+                /* the shift register gives a bit every 2 cycles from 2 cycles after its write, the top one
+                 * first, and holds the last. That one, always 1, comes out 16 cycles after the write, and is to
+                 * come FAST_LIGHT after T1CH: so the write is `at` cycles into Y's window. The other seven are
+                 * the end of the segment before */
+                uint32_t at = window + 2u * wc + bent_write_cycles(pulse) + FAST_LIGHT - 16u, light = 1u;
+                if (at + wc > window) at = window - wc;
+                for (uint32_t i = 0; i < 7u; i++) if (wait + wc + at + 2u + 2u * i < lit) light |= 0x80u >> i;
+                bent_emit(UVM2_VIA_PORTA, (uint8_t)yc, 0);
+                bent_emit(UVM2_VIA_PORTB, 0x80u, at - 1u);
+                bent_emit(UVM2_VIA_SR, light, window - at - 1u);
+                bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+                bent_emit(UVM2_VIA_PORTA, (uint8_t)c, pulse);
+                bent_emit(UVM2_VIA_T1CL, (uint32_t)t1 & 0xFFu, 0);
+                val = (uint32_t)t1 >> 8;            /* 0, but for two points farther apart than one byte of T1 */
+            } else if (c != was) {
+                bent_emit(reg, val, (uint32_t)(now - since) - 1u);
+                reg = UVM2_VIA_PORTA, val = (uint8_t)c, since = now;
+            }
+            was = c;
+            ax += (fast_x((float)c) + ox) * len / kx;
+            ay += vy * len / ky;
+            pieces++;
+        }
+        /* T1 runs out, and after the wait comes the next Y. At the path's end the beam is waited for and goes
+         * out as above. Either way the light's next write comes 20 cycles or more after its last: no closer
+         * than BENT_SR_BUSY, whatever T1 */
+        lit = bent_end_lit((float)was, vy) + 4u;
+        bent_emit(reg, val, (uint32_t)(t1 - since) + (b == n - 1 ? lit - 2u : wait) - 1u);
+        uvm2_bent_fast_segs++;
+    }
+    curve_beam(0, 2u);
+    return pieces;
+}
+
+/* uvm2_draw_bent's curve, its points already the tube's (px, py), drawn this way. best and from: tables
+ * that uvm2_draw_bent has no use for then */
+FAST_SMALL int fast_draw(const float *xi, const float *yi, float *px, float *py, int n, float kx, float ky, float *best, int16_t *from)
+{
+    n = fast_thin(px, py, n);
+    fast_cut(px, py, n, kx, ky, best, from);
+    if (s_beam_on) {                                /* a beam that is out already is not waited for */
+        extend_stroke_t1ch();
+        curve_beam(0, UVM2_CURVE_BLANK);
+    }
+    float ax = px[0], ay = py[0];
+    bent_start(xi[0], yi[0], kx, ky, &ax, &ay);
+    const int z = s_z >= 0 ? s_z : s_z_last;        /* zq, above, and why */
+    if (z != s_z) {
+        bent_emit(UVM2_VIA_PORTA, (uint8_t)z, 0);
+        bent_emit(UVM2_VIA_PORTB, 0x84u, BENT_Z_HOLD);
+        bent_emit(UVM2_VIA_PORTB, 0x81u, 0);
+        s_z_stale = 1;
+    }
+    const int pieces = fast_run(px, py, n, from, kx, ky, ax, ay);
+    s_portb = 0x81u;
+    bent_finish();
     return pieces;
 }
 

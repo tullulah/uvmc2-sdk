@@ -43,8 +43,11 @@ void v_directDraw32(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint8_t b)
 
 /* ── the SDK's curves: its own code, cut out of uvm2_draw.c by shot.py ────────────────────── */
 void uvm2_draw_intensity(int b) { s_bright = b; }
+volatile int uvm2_bright_low;           /* a game may set it: a picture here keeps what was asked */
 int  uvm2_draw_intensity_current(void) { return s_bright; }
 void uvm2_draw_curves_long(void) {}
+void uvm2_draw_curves_fast(void) {}
+volatile int uvm2_bent_fast;            /* a game may choose by it: here every curve is its path */
 int uvm2_draw_curve(const float *x, const float *y, int n)
 {
     if (n < 2) return 0;

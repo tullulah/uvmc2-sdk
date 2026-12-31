@@ -37,6 +37,8 @@ void uvm2_draw_prime_holds(void);
 
 /* SYS_SET_INTENSITY — Z-axis DAC, 0..127. */
 void uvm2_draw_intensity(int brightness);
+/* 0 = off. What a brightness of 0 would become: the dim ones are raised, 127 stays (60: 20 -> 70, 55 -> 88). */
+extern volatile int uvm2_bright_low;
 
 /* Rotates the drawing 90 degrees (clockwise): for a horizontal arcade game on a
  * vertical screen. It applies to everything that goes through this layer, text
@@ -314,6 +316,18 @@ extern volatile float uvm2_curve_max_len;
 /* For a program whose curves are long outlines (Bad Apple): from here on they go by uvm2_draw_bent on
  * the PiTrex too, which keeps its place along thousands of units in one stroke. The UVMC2 always does. */
 void uvm2_draw_curves_long(void);
+/* THE FAST WAY: called once, at start-up, every curve is drawn in about a third less of the beam's time,
+ * with about as many bright dots (docs/curves.md, "The fast way"). A curve is then as bright as a straight
+ * stroke of the same intensity; without this it is up to twice as bright. The call above is made too.
+ * uvm2_bent_fast = 0 goes back, between any two curves. On a PiTrex it is so without the call; on the
+ * UVMC2 it has not been seen on a console yet. */
+void uvm2_draw_curves_fast(void);
+extern volatile int uvm2_bent_fast;             /* 1: the fast way */
+extern volatile int uvm2_bent_fast_codes;       /* its speed: the most X and Y are asked for, codes (110) */
+extern volatile int uvm2_bent_fast_stop;        /* higher, fewer dots and a longer curve (20 cycles) */
+extern volatile int uvm2_bent_fast_wait;        /* cycles from a ramp's end to the next Y (4) */
+extern volatile float uvm2_bent_fast_xneg;      /* % more that a negative X moves the beam (2.7): a curve that ends left of its start wants more */
+extern volatile uint32_t uvm2_bent_fast_segs;   /* segments drawn so, counting up: at 0 it never ran */
 /* cycles added to the window X is corrected for: the DAC's slew from Y to X (under test) */
 extern volatile float uvm2_curve_win;
 /* under test: the kick along the piece's X (1) or always +X (0); and how much of the window's

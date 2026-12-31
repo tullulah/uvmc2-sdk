@@ -19,6 +19,9 @@ older way, which was tuned on small figures and drifts along outlines of more th
 units. On the UVMC2 this method is already the default and the call changes nothing. Playing a
 recording with bezier paths makes the call by itself.
 
+There is a way that draws every curve in less time, [the fast way](#the-fast-way): on a PiTrex every
+curve goes by it, and on the UVMC2 a call asks for it.
+
 ## Which call
 
 All of them take **floats in device units from the centre of the screen**, x right and y up,
@@ -217,6 +220,63 @@ whole picture flickers.
 A PiTrex on the **first Pi Zero** has one core for both the arithmetic and the bus: keep its frames
 under about 14.5 ms of beam. The Zero 2 and the UVMC2 draw with a core of their own. Measure your
 own frames with `uvm2_list_cycles()`: 1.5 cycles to the microsecond.
+
+## The fast way
+
+```c
+uvm2_draw_curves_fast();        /* once, at start-up, in place of uvm2_draw_curves_long */
+```
+
+Every call of this page then draws the same path in about a third less of the beam's time, with
+about as many stops. On a **PiTrex** it is so without the call.
+
+**It has been measured on the PiTrex** (2026-12-31, by camera): a title of 33 outlines went from 29.5 to
+36.7 frames a second on the first Pi Zero and from 37.6 to 48.6 on the Zero 2, and its figures close. It took a number of its own,
+`uvm2_bent_fast_xneg`: with the one the other way uses, every closed curve ended to the left of where it
+began. On the UVMC2 it is still to be seen; look first at whether circles close.
+
+What follows is counted on the lists the SDK builds, and
+played on a model of the console, by `uvm2-sdk/tools/uvm2_curve_cost.c`. One path by itself, from
+the center and back, on the UVMC2 (a PiTrex takes up to 10% more, in every column):
+
+| | straight strokes, as round (how many) | a curve | a fast curve |
+|---|---|---|---|
+| a circle of radius 8 | 0.55 ms (21) | 0.46 ms | **0.33 ms** |
+| ... of 20 | 0.79 ms (32) | 0.64 ms | **0.46 ms** |
+| ... of 40 | 1.04 ms (43) | 1.03 ms | **0.63 ms** |
+| ... of 100 | 1.88 ms (67) | 2.10 ms | **1.18 ms** |
+| the stadium above | 1.08 ms (40) | 1.12 ms | **0.71 ms** |
+| a box of 120 by 80 with round corners | 0.85 ms (21) | 1.15 ms | **0.71 ms** |
+| the serpentine of the starter kit's `curve_demo`, 7 lines | 2.76 ms (79) | 4.78 ms | **1.86 ms** |
+
+In the terms of [What fits in a frame](#what-fits-in-a-frame), on a PiTrex: 0.32 ms for the start, as
+before, and 0.0015 ms for each unit of length instead of 0.0031. The ten outlines of 300 units are
+7.6 ms.
+
+**Why a curve is no faster than strokes without it.** The beam can move at 127 codes of the DAC, and
+on a curve it seldom does. Along a side of a circle Y keeps one speed, the one X needs where the side
+is almost flat already, so the whole side is drawn slowly: at a radius of 40 the beam is moving for
+803 cycles, and along the strokes for 468. The strokes lose that time again standing still, at 42
+joints. The fast way works out where to stop: a side is cut where one more stop costs less than going
+on slowly. And a stop is shorter, 20 cycles from one ramp to the next instead of 37, because Y does
+not wait for the light.
+
+What to expect of it:
+
+* **It is dimmer**, because the beam is faster: as bright as a straight stroke of the same intensity.
+  Without it a small circle gets a quarter more light, and a large one twice as much.
+* **The dots are elsewhere.** There are about as many, but no longer only at the top, at the bottom
+  and where X turns. On a shape that changes from frame to frame they can move along it.
+* **Corners are sharper.** A turn of more than 45 degrees is always a stop.
+* **The arithmetic** takes about as long: less on long outlines, lines and ellipses, up to a third
+  more on a small circle, half as much again on a spiral of a thousand points (instructions, counted
+  on an emulated Cortex-M33).
+
+`uvm2_bent_fast_stop` says how much to avoid the stops: it is 20, and at 60 a circle has one or two
+fewer and takes 9% longer. `uvm2_bent_fast_codes` is the speed, 110. `uvm2_bent_fast = 0` goes back to
+the other way, between any two curves: on a button, the two can be compared on the tube.
+`uvm2_bent_speed`, `uvm2_bent_steep_max`, `uvm2_bent_joins`, `uvm2_bent_end_dim` and
+`uvm2_bent_speed_z` do not act on it.
 
 ## How it is done, and why
 

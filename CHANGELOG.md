@@ -3,6 +3,22 @@
 Releases are the repository's tags (`vX.Y.Z`); Vectrex Studio's IDE installs them by tag. Each
 entry says what changes for a game built with that version.
 
+## Unreleased
+
+* New, by Alberto Nanini: every curve in about a third less of the beam's time, with about as many
+  bright dots. Each unit of length takes half of what it did, so a long outline gains the most. It is
+  also dimmer: as bright as a straight stroke of the same intensity.
+  * **On a PiTrex it is the default**, measured on the console: a title of 33 outlines went from 29.5
+    to 36.7 frames a second on the first Pi Zero, and from 37.6 to 48.6 on the Zero 2.
+    `uvm2_bent_fast = 0` goes back.
+  * On the UVMC2 a game asks for it with `uvm2_draw_curves_fast()`, once at start-up. Not seen on that
+    console yet; without the call it draws the same lists as before.
+* New: `uvm2_bright_low`, 0 unless a game sets it: raises what a game draws dim and leaves the brightest
+  as it is, so that it is seen without turning the console's brightness up.
+* New: `uvm2-sdk/tools/uvm2_curve_cost.c`: what a curve costs, where its time goes, and whether its
+  list keeps the rules.
+* A game that draws curves grows by about 3.7 KB of SRAM. One that does not, by nothing.
+
 ## v1.5.1 — games without curves get their memory back
 
 * Fixed: v1.5.0 put the curve code and its tables, about 100 KB of SRAM, in every UVMC2 game built
