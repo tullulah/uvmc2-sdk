@@ -235,7 +235,7 @@ about as many stops. On a **PiTrex** it is so without the call.
 **It has been measured on the PiTrex** (2026-12-31, by camera): a title of 33 outlines went from 29.5 to
 36.7 frames a second on the first Pi Zero and from 37.6 to 48.6 on the Zero 2, and its figures close. It took a number of its own,
 `uvm2_bent_fast_xneg`: with the one the other way uses, every closed curve ended to the left of where it
-began. On the UVMC2 it is still to be seen; look first at whether circles close.
+began. On the UVMC2 it has been seen in one game (2027-01-01): steady. Its frame rate there has not been measured.
 
 What follows is counted on the lists the SDK builds, and
 played on a model of the console, by `uvm2-sdk/tools/uvm2_curve_cost.c`. One path by itself, from

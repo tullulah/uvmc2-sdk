@@ -11,8 +11,8 @@ entry says what changes for a game built with that version.
   * **On a PiTrex it is the default**, measured on the console: a title of 33 outlines went from 29.5
     to 36.7 frames a second on the first Pi Zero, and from 37.6 to 48.6 on the Zero 2.
     `uvm2_bent_fast = 0` goes back.
-  * On the UVMC2 a game asks for it with `uvm2_draw_curves_fast()`, once at start-up. Not seen on that
-    console yet; without the call it draws the same lists as before.
+  * On the UVMC2 a game asks for it with `uvm2_draw_curves_fast()`, once at start-up. Seen on that
+    console after the release, in one game: steady. Without the call it draws the same lists as before.
   * Also his: `uvm2-sdk/tools/uvm2_curve_cost.c`, which says what a curve costs, where its time goes and
     whether its list keeps the rules; and the section "The fast way" of `docs/curves.md`.
 * Fixed, on a PiTrex with the first Pi Zero: recorded sound through the console's speaker played slow (a

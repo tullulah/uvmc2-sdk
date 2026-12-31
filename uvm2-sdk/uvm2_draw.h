@@ -320,7 +320,7 @@ void uvm2_draw_curves_long(void);
  * with about as many bright dots (docs/curves.md, "The fast way"). A curve is then as bright as a straight
  * stroke of the same intensity; without this it is up to twice as bright. The call above is made too.
  * uvm2_bent_fast = 0 goes back, between any two curves. On a PiTrex it is so without the call; on the
- * UVMC2 it has not been seen on a console yet. */
+ * UVMC2 it has been seen in one game, steady, and is still the program's to ask for. */
 void uvm2_draw_curves_fast(void);
 extern volatile int uvm2_bent_fast;             /* 1: the fast way */
 extern volatile int uvm2_bent_fast_codes;       /* its speed: the most X and Y are asked for, codes (110) */

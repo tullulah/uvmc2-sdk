@@ -5484,7 +5484,7 @@ static __attribute__((noinline, optimize("Os"))) void bent_finish(void)
 /* 1: every curve by fast_draw, after this function. THE DEFAULT WHERE IT HAS BEEN MEASURED, one board at a time,
  * as every number of these curves: the PiTrex, both of its boards (2026-12-31, by camera; uvm2_bent_fast_xneg has
  * what it took). Slug's title, frames a second: the first Zero 29.5 -> 36.7, the Zero 2 37.6 -> 48.6. The UVMC2 has
- * not been seen with it: there it is uvm2_draw_curves_fast's to ask for. */
+ * been seen with it in one game (2027-01-01, steady), not measured: there it is uvm2_draw_curves_fast's to ask for. */
 #ifdef UVM2_PITREX
 volatile int uvm2_bent_fast = 1;
 #else
