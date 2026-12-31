@@ -586,6 +586,8 @@ static uint8_t mix(void)
     return s_ay_lin[acc];          /* linear -> the level that really sounds like it */
 }
 
+uint32_t uvm2_smp_stretch = 4096u;
+
 int uvm2_smp_due(uint32_t cycles, uint8_t *value)
 {
     uint32_t d;
@@ -601,7 +603,7 @@ int uvm2_smp_due(uint32_t cycles, uint8_t *value)
 
     if (s_debt < SMP_PERIOD) return 0;
 
-    advance(s_debt);
+    advance((s_debt * uvm2_smp_stretch) >> 12);
     s_debt = 0;
     if (!s_active) {
         /* The last voice ended right here: park the DAC at the midpoint so no
@@ -663,6 +665,16 @@ int uvm2_smp_needs_latch(void)
     if (s_latched) return 0;
     s_latched = 1;
     return 1;
+}
+
+int uvm2_smp_gap(uint32_t us, uint32_t step, uint8_t *out, int max)
+{
+    int n = 0;
+    for (; us >= step && n < max && s_active; us -= step) {
+        advance((step * (UVM2_BUS_HZ / 10000u)) / 100u);
+        out[n++] = mix();
+    }
+    return n;
 }
 
 void uvm2_smp_frame(uint32_t cycles)

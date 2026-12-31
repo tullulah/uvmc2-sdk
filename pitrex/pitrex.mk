@@ -86,7 +86,8 @@ endif
 PITREX_CORE_SRCS := $(UVM2_SDK)/uvm2_core1.c
 else
 PITREX_DEFS += -DUVM2_BENCH_NO_CORE1
-PITREX_CORE_SRCS :=
+# recorded sound while the one core is not drawing
+PITREX_CORE_SRCS := $(PITREX_DIR)/uvm2_gap_pitrex.c
 endif
 
 # THE CARD DRIVER, ENDED PROPERLY. The baremetal tree's sd.c reads and writes several blocks

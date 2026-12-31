@@ -633,8 +633,9 @@ void uvm2_bus_delay(uint32_t cycles)
 void uvm2_via_write(uint32_t reg, uint32_t data)
 {
     park_if_asked();
+    uvm2_single_cycles += 1u;           /* BEFORE it: uvm2_gap_pitrex.c's interrupt keeps off when this has moved */
+    __asm__ volatile("" : : : "memory");
     vectrexwrite(VIA_BASE | (reg & 0xFu), (uint8_t)data);
-    uvm2_single_cycles += 1u;
 }
 
 /* A READ THAT COMES BACK WRONG, ONCE IN A WHILE. MGS, 2026-12-07, pad untouched: every minute
@@ -654,8 +655,9 @@ uint8_t uvm2_via_read(uint32_t reg)
 {
     park_if_asked();
     reg &= 0xFu;
-    uint8_t v = vectrexread(VIA_BASE | reg);
     uvm2_single_cycles += 1u;
+    __asm__ volatile("" : : : "memory");
+    uint8_t v = vectrexread(VIA_BASE | reg);
     if (uvm2_pitrex_read_twice && reg <= UVM2_VIA_DDRA) {
         const uint8_t w = vectrexread(VIA_BASE | reg);
         uvm2_single_cycles += 1u;

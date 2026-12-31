@@ -381,6 +381,8 @@ int uvm2_pitrex_park_core1(void)
     while (*(volatile uint32_t *)CORE1_STATE != CORE_PARKING) {
         if ((uint32_t)(uvm2_now_us() - t0) > CORE1_PARK_US) { uvm2_pitrex_park_request = 0u; return 0; }
     }
+#else
+    { extern void uvm2_gap_sound_stop(void); uvm2_gap_sound_stop(); }     /* its interrupt goes with the program */
 #endif
     return 1;
 }

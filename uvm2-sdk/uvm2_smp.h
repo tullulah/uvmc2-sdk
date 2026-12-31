@@ -120,6 +120,11 @@ void     uvm2_smp_stream_open(uint32_t rate);
 void     uvm2_smp_stream_close(void);
 void     uvm2_smp_stream_write(const int16_t *samples, int n);
 uint32_t uvm2_smp_stream_fill(void);
+/* ONE CORE, which draws or works but not both (uvm2_gap_pitrex.c). What is due in the `us` when no
+ * list is drawn, a DAC level every `step` of them; how many. And how long the lists really take,
+ * in 4096ths of what their cycles say: the samples go by that. */
+int      uvm2_smp_gap(uint32_t us, uint32_t step, uint8_t *out, int max);
+extern uint32_t uvm2_smp_stretch;
 extern uint32_t uvm2_smp_stream_starved;   /* samples that fell due with nothing written */
 
 /** Start `data` (a .vsmp: .word rate, .word n, packed 4-bit, low nibble = even

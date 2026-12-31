@@ -3607,17 +3607,28 @@ static int      s_keep;                   /* uvm2_redraw_keep */
 static int      s_drawing;                /* a list is on the bus */
 static uint32_t s_shown_us;               /* when the last drawing was due */
 static uint32_t period_us(void) { return (uvm2_pacer_cycles * 2u) / 3u; }
+/* recorded sound between two lists (pitrex/uvm2_gap_pitrex.c), and the clock of what is in them */
+void uvm2_gap_sound_start(uint32_t us);
+void uvm2_gap_sound_stop(void);
+static uint32_t s_gap_from, s_gap_us;     /* when the last list ended; what the program took the last time */
 
 static uint32_t draw_list(uint32_t buf, uint32_t n)
 {
+    uvm2_gap_sound_stop();
     const uint32_t t0 = uvm2_now_us();
+    s_gap_us = t0 - s_gap_from;
     uvm2_color_exec = colors_of(buf);
     s_drawing = 1;
     const uint32_t cycles = uvm2_exec(s_cmds[buf], n);
     s_drawing = 0;
     s_list_us = uvm2_now_us() - t0;
     /* a list too short says nothing of the speed (uvm2_core1.c, filler_cap_measure) */
-    if (cycles >= UVM2_BUS_HZ / UVM2_REDRAW_HZ / 4u) { s_pass_us = s_list_us; s_pass_cycles = cycles; }
+    if (cycles >= UVM2_BUS_HZ / UVM2_REDRAW_HZ / 4u) {
+        s_pass_us = s_list_us; s_pass_cycles = cycles;
+        const uint32_t took = (uint32_t)((uint64_t)s_list_us * (UVM2_BUS_HZ / 1000u) * 4096u / 1000u / cycles);
+        uvm2_smp_stretch = took < 2048u ? 2048u : took > 8192u ? 8192u : took;
+    }
+    s_gap_from = t0 + s_list_us;
     return cycles;
 }
 /* The last list again, if its time has come. Nothing is drawn that would make the program late. */
@@ -4047,6 +4058,7 @@ void uvm2_frame_end(void)
         const int redrawing = s_parts > 1u;
         const uint32_t start = uvm2_now_us();
         cycles = draw_list(s_buf, s_count);
+        uvm2_gap_sound_start(s_gap_us);
         s_last_buf = s_buf;
         s_last_len = s_count;
         s_buf ^= 1u;
