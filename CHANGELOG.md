@@ -5,6 +5,11 @@ entry says what changes for a game built with that version.
 
 ## Unreleased
 
+* Fixed, on a PiTrex with the first Pi Zero: recorded sound through the console's speaker played slow (a
+  game that works 5 ms of every 20 sounded at two thirds of its speed). Its one core sent no samples
+  while the program worked; a timer interrupt sends them now. Relink a game to get it. Bluetooth was
+  right already.
+* On a PiTrex with the Zero 2, `uvm2_zero_close_first` is 0 by default, as on the first Zero.
 * New, by Alberto Nanini: every curve in about a third less of the beam's time, with about as many
   bright dots. Each unit of length takes half of what it did, so a long outline gains the most. It is
   also dimmer: as bright as a straight stroke of the same intensity.
