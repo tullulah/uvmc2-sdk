@@ -3,25 +3,26 @@
 Releases are the repository's tags (`vX.Y.Z`); Vectrex Studio's IDE installs them by tag. Each
 entry says what changes for a game built with that version.
 
-## Unreleased
+## v1.6.0 — fast curves, by Alberto Nanini, and the first Zero's sound
 
-* Fixed, on a PiTrex with the first Pi Zero: recorded sound through the console's speaker played slow (a
-  game that works 5 ms of every 20 sounded at two thirds of its speed). Its one core sent no samples
-  while the program worked; a timer interrupt sends them now. Relink a game to get it. Bluetooth was
-  right already.
-* On a PiTrex with the Zero 2, `uvm2_zero_close_first` is 0 by default, as on the first Zero.
-* New, by Alberto Nanini: every curve in about a third less of the beam's time, with about as many
-  bright dots. Each unit of length takes half of what it did, so a long outline gains the most. It is
-  also dimmer: as bright as a straight stroke of the same intensity.
+* New: fast curves, **by Alberto Nanini** (`uvm2_draw_curves_fast`): every curve in about a third less of
+  the beam's time, with about as many bright dots. Each unit of length takes half of what it did, so a
+  long outline gains the most. It is also dimmer: as bright as a straight stroke of the same intensity.
   * **On a PiTrex it is the default**, measured on the console: a title of 33 outlines went from 29.5
     to 36.7 frames a second on the first Pi Zero, and from 37.6 to 48.6 on the Zero 2.
     `uvm2_bent_fast = 0` goes back.
   * On the UVMC2 a game asks for it with `uvm2_draw_curves_fast()`, once at start-up. Not seen on that
     console yet; without the call it draws the same lists as before.
+  * Also his: `uvm2-sdk/tools/uvm2_curve_cost.c`, which says what a curve costs, where its time goes and
+    whether its list keeps the rules; and the section "The fast way" of `docs/curves.md`.
+* Fixed, on a PiTrex with the first Pi Zero: recorded sound through the console's speaker played slow (a
+  game that works 5 ms of every 20 sounded at two thirds of its speed). Its one core sent no samples
+  while the program worked; a timer interrupt sends them now. Relink a game to get it. Bluetooth was
+  right already.
+* Changed, on a PiTrex with the Zero 2: `uvm2_zero_close_first` is 0 by default, as on the first Zero. The
+  calibration's `zero` goes with it: if a picture made with this version is out of place, calibrate again.
 * New: `uvm2_bright_low`, 0 unless a game sets it: raises what a game draws dim and leaves the brightest
   as it is, so that it is seen without turning the console's brightness up.
-* New: `uvm2-sdk/tools/uvm2_curve_cost.c`: what a curve costs, where its time goes, and whether its
-  list keeps the rules.
 * A game that draws curves grows by about 3.7 KB of SRAM. One that does not, by nothing.
 
 ## v1.5.1 — games without curves get their memory back

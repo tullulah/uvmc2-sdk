@@ -316,7 +316,7 @@ extern volatile float uvm2_curve_max_len;
 /* For a program whose curves are long outlines (Bad Apple): from here on they go by uvm2_draw_bent on
  * the PiTrex too, which keeps its place along thousands of units in one stroke. The UVMC2 always does. */
 void uvm2_draw_curves_long(void);
-/* THE FAST WAY: called once, at start-up, every curve is drawn in about a third less of the beam's time,
+/* THE FAST WAY, by Alberto Nanini: called once, at start-up, every curve is drawn in about a third less of the beam's time,
  * with about as many bright dots (docs/curves.md, "The fast way"). A curve is then as bright as a straight
  * stroke of the same intensity; without this it is up to twice as bright. The call above is made too.
  * uvm2_bent_fast = 0 goes back, between any two curves. On a PiTrex it is so without the call; on the

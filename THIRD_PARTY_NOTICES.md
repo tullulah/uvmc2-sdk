@@ -13,6 +13,10 @@ license text travels with it, as its license requires.
 | **pico-sdk linker script layout** | `uvm2-sdk/memmap_psram.ld` | © 2020 Raspberry Pi (Trading) Ltd. | BSD-3-Clause. The file is derived from the pico-sdk's `memmap_*.ld` scripts; the PSRAM layout is ours. |
 | **PiTrex vector font** | the glyph table in `vpy-c/vpy.c` | the PiTrex project (Malban) | ported from `pitrex/vectrex/vectorFont.i` in [pitrex-baremetal](https://github.com/malbanGit/pitrex-baremetal), which publishes no license. Credited here; not covered by this repository's MIT grant. |
 
+Contributed to this SDK, under its own license (MIT): the fast curves (`uvm2_draw_curves_fast` in
+`uvm2-sdk/uvm2_draw.c`), `uvm2-sdk/tools/uvm2_curve_cost.c` and the section "The fast way" of
+`docs/curves.md`, by **Alberto Nanini**.
+
 ## Linked at build time, not included
 
 | component | license | notes |

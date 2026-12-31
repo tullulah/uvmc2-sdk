@@ -223,6 +223,8 @@ own frames with `uvm2_list_cycles()`: 1.5 cycles to the microsecond.
 
 ## The fast way
 
+By Alberto Nanini.
+
 ```c
 uvm2_draw_curves_fast();        /* once, at start-up, in place of uvm2_draw_curves_long */
 ```
