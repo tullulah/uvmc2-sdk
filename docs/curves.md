@@ -10,17 +10,18 @@ dot at each: [the bright dots](#the-bright-dots) says where and why.
 
 ## Before the first one
 
-```c
-uvm2_draw_curves_long();        /* once, at start-up */
-```
+Nothing has to be called. Which way a curve is drawn depends on the board:
 
-On a PiTrex this chooses the method described on this page. Without it that board draws curves the
-older way, which was tuned on small figures and drifts along outlines of more than a few hundred
-units. On the UVMC2 this method is already the default and the call changes nothing. Playing a
-recording with bezier paths makes the call by itself.
+| | without a call | with `uvm2_draw_curves_fast()` once, at start-up |
+|---|---|---|
+| **PiTrex**, both Pi Zeros | [the fast way](#the-fast-way), by Alberto Nanini | the same |
+| **UVMC2** | the way described on this page | the fast way |
 
-There is a way that draws every curve in less time, [the fast way](#the-fast-way): on a PiTrex every
-curve goes by it, and on the UVMC2 a call asks for it.
+The fast way takes about a third less of the beam's time and is dimmer. A game that wants to look the same on
+every board makes the call.
+
+Up to v1.5.1 a PiTrex needed `uvm2_draw_curves_long()` for outlines of more than a few hundred units. Since
+v1.6.0 it does not: the call is still there and changes nothing.
 
 ## Which call
 
@@ -182,6 +183,18 @@ With the console's brightness high, they bloom and are easy to see; low, they ne
 
 They cannot be removed: a closed curve must turn back in X somewhere, and that is a change of sign.
 
+## Dim curves
+
+A fast curve is as bright as a straight stroke of the same intensity, and a picture with a lot in it drawn dim
+can ask for the console's brightness so high that the beam shows where it travels dark. `uvm2_bright_low`
+(0, off, unless the game sets it) raises the dim intensities and leaves 127 as it is: at 60, 20 becomes 70 and
+55 becomes 89. Under 16 it goes down to nothing, so that a fade still ends in the dark. It applies to every
+stroke, not only to curves.
+
+```c
+uvm2_bright_low = 60;           /* once, at start-up */
+```
+
 ## Limits
 
 * **Where they exist.** The UVMC2 and the PiTrex. The plain 6809 target, the debug cartridge under
@@ -210,11 +223,11 @@ it draws:
 | | beam time |
 |---|---|
 | a curve: its jump, re-zero and start | 0.32 ms |
-| each unit of its length | 0.0031 ms |
+| each unit of its length | 0.0031 ms, or 0.0015 by [the fast way](#the-fast-way) |
 | a straight dash of up to 8 units | 0.17 ms |
 
 This is a model fitted to one animation's lists, good enough to plan with. Ten outlines of 300 units
-are `10 * (0.32 + 0.93)` = 12.5 ms. A frame that does not fit takes longer than its 20 ms, and the
+are `10 * (0.32 + 0.93)` = 12.5 ms, or 7.6 by the fast way. A frame that does not fit takes longer than its 20 ms, and the
 whole picture flickers.
 
 A PiTrex on the **first Pi Zero** has one core for both the arithmetic and the bus: keep its frames
@@ -226,7 +239,7 @@ own frames with `uvm2_list_cycles()`: 1.5 cycles to the microsecond.
 By Alberto Nanini.
 
 ```c
-uvm2_draw_curves_fast();        /* once, at start-up, in place of uvm2_draw_curves_long */
+uvm2_draw_curves_fast();        /* once, at start-up */
 ```
 
 Every call of this page then draws the same path in about a third less of the beam's time, with

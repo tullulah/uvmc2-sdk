@@ -37,7 +37,7 @@ void uvm2_draw_prime_holds(void);
 
 /* SYS_SET_INTENSITY — Z-axis DAC, 0..127. */
 void uvm2_draw_intensity(int brightness);
-/* 0 = off. What a brightness of 0 would become: the dim ones are raised, 127 stays (60: 20 -> 70, 55 -> 88). */
+/* 0 = off. What a brightness of 0 would become: the dim ones are raised, 127 stays (60: 20 -> 70, 55 -> 89). */
 extern volatile int uvm2_bright_low;
 
 /* Rotates the drawing 90 degrees (clockwise): for a horizontal arcade game on a

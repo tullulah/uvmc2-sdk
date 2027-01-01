@@ -165,6 +165,9 @@ Also already there. What a game sends to the jack (`uvm2_jack_write`, VPy's juke
 the Bluetooth speaker if there is one, in stereo, and otherwise of the **console's own speaker**,
 through the sound chip, with less quality. `PITREX_SPEAKER=0` builds without that second way.
 
+On the **first Pi Zero**, a game built with a version before v1.6.0 plays its recorded sound slow on the
+console's speaker, though right over Bluetooth. Build it again with v1.6.0 or later.
+
 What a game plays on the sound chip (`PLAY_MUSIC`, tones) comes out of the console. Only the menu
 and the Vectrex emulator synthesize the chip for the speaker (`netmon/psg_bt.h`).
 
@@ -220,9 +223,10 @@ A hidden-line 3D game can use the Zero 2's graphics unit: [pitrex-gpu.md](pitrex
 
 | | |
 |---|---|
-| the picture leans or text falls apart | calibrate: **Settings > Calibration**, once per console. Each Pi keeps its own values, on one card |
+| the picture leans or text falls apart | calibrate: **Settings > Calibration**, once per console. On a Zero 2, again after moving a game to v1.6.0 if it comes out of place. Each Pi keeps its own values, on one card |
 | the menu shows no address | the network's name and password, and that it is 2.4 GHz |
 | a game has no WiFi or Bluetooth | it was built without `PITREX_WITH` |
+| recorded sound is slow on the console's speaker, on the first Pi Zero | the game was built before v1.6.0: build it again |
 | no sound at all | Settings > Sound is the menu's music only; check the speaker's connection, and try with it off |
 | a game has no line in the menu | it must be installed from its `.uvp`, or have a line of its own in `vmmenu.base` |
 | it stops on ERROR | `logs/` on the card has the fault |
